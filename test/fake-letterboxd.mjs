@@ -9,7 +9,7 @@ http.createServer((req, res) => {
   if (film) { res.end(`<meta property="og:image" content="https://placehold.co/230x345?text=${film[1]}">`); return; }
   if (!m || !users[m[1]]) { res.statusCode = 404; res.end("nope"); return; }
   const list = users[m[1]];
-  if (!m[2]) { res.end(`<meta property="og:title" content="${m[1].toUpperCase()}’s profile">`); return; }
+  if (!m[2]) { res.statusCode = 403; res.end("<title>Just a moment...</title>"); return; }
   const page = Number(m[2]), per = 28, items = list.slice((page - 1) * per, page * per);
-  res.end(items.map((f) => `<li class="griditem"><div class="react-component" data-component-class="LazyPoster" data-item-name="${f.name} (${f.year})" data-item-slug="${f.slug}"></div></li>`).join("") + (page * per < list.length ? '<a class="next" href="#">Older</a>' : ""));
+  res.end(`<meta property="og:title" content="${m[1].toUpperCase()}’s Watchlist">` + items.map((f) => `<li class="griditem"><div class="react-component" data-component-class="LazyPoster" data-item-name="${f.name} (${f.year})" data-item-slug="${f.slug}"></div></li>`).join("") + (page * per < list.length ? '<a class="next" href="#">Older</a>' : ""));
 }).listen(8788, () => console.log("fake letterboxd on 8788"));

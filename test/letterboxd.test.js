@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseUsername, parseWatchlistPage, parseWatchlistCsv, filmKey, parseProfile, parsePosterFromFilmPage } from "../src/letterboxd.js";
+import { parseLastPage, parseUsername, parseWatchlistPage, parseWatchlistCsv, filmKey, parseProfile, parsePosterFromFilmPage } from "../src/letterboxd.js";
 
 test("parseUsername acepta usuario, @usuario y URLs", () => {
   assert.equal(parseUsername("Dave"), "dave");
@@ -51,5 +51,21 @@ test("filmKey coincide entre fuentes", () => {
 test("parseProfile y póster", () => {
   const p = parseProfile(`<meta property="og:title" content="Dave’s profile" /><div class="profile-avatar"><span class="avatar"><img src="https://a.ltrbxd.com/av.jpg" /></span></div>`);
   assert.deepEqual(p, { displayName: "Dave", avatar: "https://a.ltrbxd.com/av.jpg" });
+  const w = parseProfile(`<meta property="og:title" content="Dave Vis’s Watchlist"><a class="avatar -a24" href="/dave/" > <img src="https://g.com/a?rating=PG&amp;size=48" alt="Dave Vis" /></a>`);
+  assert.deepEqual(w, { displayName: "Dave Vis", avatar: "https://g.com/a?rating=PG&size=96" });
   assert.equal(parsePosterFromFilmPage(`<script type="application/ld+json">{"image":"https:\\/\\/a.ltrbxd.com\\/p.jpg"}</script>`), "https://a.ltrbxd.com/p.jpg");
+});
+
+test("parseLastPage lee el paginador", () => {
+  const html = `<li class="paginate-page"><a href="/dave/watchlist/page/2/">2</a></li><li class="paginate-page"><a href="/dave/watchlist/page/22/">22</a></li>`;
+  assert.equal(parseLastPage(html, "dave"), 22);
+  assert.equal(parseLastPage("<p>sin paginador</p>", "dave"), 1);
+});
+
+test("la última página real no cuenta como 'siguiente'", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("../src/letterboxd.js", import.meta.url), "utf8");
+  const re = new RegExp(src.match(/const hasNext = \(html\) => \/(.+)\/\.test/)[1]);
+  assert.equal(re.test('<div class="paginate-nextprev paginate-disabled"><span class="next">Older</span></div>'), false);
+  assert.equal(re.test('<div class="paginate-nextprev"><a class="next" href="/dave/watchlist/page/2/">Older</a></div>'), true);
 });

@@ -102,10 +102,10 @@ export function parseWatchlistPage(html) {
 export function parseProfile(html) {
   const og = html.match(/<meta property="og:title" content="([^"]*)"/);
   let displayName = og ? decodeEntities(og[1]) : null;
-  if (displayName) displayName = displayName.replace(/[’']s profile.*$/i, "").trim();
+  if (displayName) displayName = displayName.replace(/[’']s? (profile|watchlist).*$/i, "").trim() || null;
   const av = html.match(/<div class="profile-avatar">[\s\S]*?<img[^>]*src="([^"]+)"/) ||
     html.match(/class="avatar[^"]*"[^>]*>\s*<img[^>]*src="([^"]+)"/);
-  return { displayName, avatar: av ? av[1] : null };
+  return { displayName, avatar: av ? decodeEntities(av[1]).replace(/size=\d+/, "size=96") : null };
 }
 
 export function parsePosterFromFilmPage(html) {
@@ -171,29 +171,50 @@ export async function resolveShortLink(input) {
 }
 
 /** Descarga perfil + todas las páginas de la watchlist de un usuario. */
-export async function fetchUser(username) {
-  const prof = await lbFetch(`/${username}/`);
-  if (prof.status === 404) throw new LetterboxdError(`No existe el usuario "${username}" en Letterboxd.`, 404);
-  if (!prof.ok) throw new LetterboxdError(`Letterboxd ha rechazado la petición (HTTP ${prof.status}). Prueba a subir el CSV de tu watchlist.`, 502);
-  const profile = parseProfile(await prof.text());
+/** Nº total de páginas según el paginador de la página 1. */
+export function parseLastPage(html, username) {
+  let last = 1;
+  const re = new RegExp(`/${username}/watchlist/page/(\\d+)/`, "gi");
+  for (const m of html.matchAll(re)) last = Math.max(last, Number(m[1]));
+  return last;
+}
 
+async function fetchWatchlistPage(username, page) {
+  const res = await lbFetch(`/${username}/watchlist/page/${page}/`);
+  if (!res.ok) {
+    if (page === 1 && res.status === 404) throw new LetterboxdError(`No existe el usuario "${username}" en Letterboxd (o su watchlist es privada).`, 404);
+    if (page === 1) throw new LetterboxdError(`Letterboxd ha rechazado la petición (HTTP ${res.status}). Prueba a subir el CSV de la watchlist.`, 502);
+    return "";
+  }
+  return res.text();
+}
+
+/** Descarga todas las páginas de la watchlist de un usuario (la 1ª primero, el resto en paralelo). */
+export async function fetchUser(username) {
+  // El perfil suele estar tras un reto anti-bots; la watchlist no. Nombre y avatar salen de la página 1.
+  const first = await fetchWatchlistPage(username, 1);
+  const profile = parseProfile(first);
+  const lastPage = parseLastPage(first, username);
+  const pages = Math.min(lastPage, MAX_PAGES);
+  const rest = [];
+  for (let i = 2; i <= pages; i += 6) {
+    const batch = [];
+    for (let p = i; p < i + 6 && p <= pages; p++) batch.push(fetchWatchlistPage(username, p));
+    rest.push(...(await Promise.all(batch)));
+  }
+  // Por si cambia el paginador: seguir el enlace "siguiente" mientras exista.
+  const hasNext = (html) => /<a [^>]*class="next"|<a [^>]*rel="next"/.test(html);
+  let page = pages;
+  while (hasNext(rest.length ? rest[rest.length - 1] : first) && page < MAX_PAGES) {
+    const html = await fetchWatchlistPage(username, ++page);
+    if (!html) break;
+    rest.push(html);
+  }
+  const truncated = page >= MAX_PAGES && (lastPage > MAX_PAGES || hasNext(rest[rest.length - 1] || first));
   const films = [];
   const seen = new Set();
-  let truncated = false;
-  for (let page = 1; page <= MAX_PAGES; page++) {
-    const res = await lbFetch(`/${username}/watchlist/page/${page}/`);
-    if (res.status === 404) break;
-    if (!res.ok) {
-      if (page === 1) throw new LetterboxdError(`No se pudo leer la watchlist (HTTP ${res.status}). ¿Es privada? Puedes subir el CSV.`, 502);
-      break;
-    }
-    const html = await res.text();
-    const pageFilms = parseWatchlistPage(html);
-    let added = 0;
-    for (const f of pageFilms) if (!seen.has(f.slug)) { seen.add(f.slug); films.push(f); added++; }
-    if (!added) break;
-    if (!/class="next"/.test(html) && !/rel="next"/.test(html)) break;
-    if (page === MAX_PAGES) truncated = true;
+  for (const html of [first, ...rest]) {
+    for (const f of parseWatchlistPage(html)) if (!seen.has(f.slug)) { seen.add(f.slug); films.push(f); }
   }
   return { username, ...profile, films, truncated };
 }
