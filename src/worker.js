@@ -1,0 +1,231 @@
+import {
+  LetterboxdError, parseUsername, isShortLink, resolveShortLink, fetchUser, fetchPoster,
+  parseWatchlistCsv, filmKey, slugify, setBase,
+} from "./letterboxd.js";
+
+const ROOM_TTL = 60 * 60 * 24 * 90; // las salas caducan a los 90 días sin cambios
+const MAX_MEMBERS = 12;
+
+const json = (data, status = 200, headers = {}) =>
+  new Response(JSON.stringify(data), {
+    status,
+    headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...headers },
+  });
+
+const fail = (message, status = 400) => json({ error: message }, status);
+
+function randomId(len = 6) {
+  const alphabet = "abcdefghjkmnpqrstuvwxyz23456789";
+  const bytes = crypto.getRandomValues(new Uint8Array(len));
+  return [...bytes].map((b) => alphabet[b % alphabet.length]).join("");
+}
+
+async function loadRoom(env, id) {
+  if (!/^[a-z0-9]{4,12}$/.test(id)) return null;
+  return env.ROOMS.get(`room:${id}`, "json");
+}
+
+async function saveRoom(env, room) {
+  room.updatedAt = Date.now();
+  await env.ROOMS.put(`room:${room.id}`, JSON.stringify(room), { expirationTtl: ROOM_TTL });
+}
+
+function normalizeFilms(films) {
+  const out = [];
+  const seen = new Set();
+  for (const f of films) {
+    const k = filmKey(f.name, f.year);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push({ k, s: f.slug || null, n: f.name, y: f.year || null });
+  }
+  return out;
+}
+
+function upsertMember(room, data) {
+  const existing = room.members.find(
+    (m) => (data.username && m.username === data.username) || (!data.username && m.name.toLowerCase() === data.name.toLowerCase()),
+  );
+  if (existing) {
+    Object.assign(existing, data, { id: existing.id });
+    return existing;
+  }
+  if (room.members.length >= MAX_MEMBERS) throw new LetterboxdError(`Máximo ${MAX_MEMBERS} personas por sala.`);
+  const member = { id: randomId(8), ...data };
+  room.members.push(member);
+  return member;
+}
+
+async function readBody(request) {
+  try { return await request.json(); } catch { return {}; }
+}
+
+async function handleApi(request, env, url) {
+  const parts = url.pathname.replace(/^\/api\/?/, "").split("/").filter(Boolean);
+  const method = request.method;
+
+  // GET /api/poster?slug=...&name=...&year=...
+  if (parts[0] === "poster" && method === "GET") {
+    const candidates = [];
+    const slug = url.searchParams.get("slug");
+    const name = url.searchParams.get("name");
+    const year = url.searchParams.get("year");
+    if (slug && /^[a-z0-9-]+$/.test(slug)) candidates.push(slug);
+    if (name) {
+      const base = slugify(name);
+      if (base) candidates.push(base, ...(year ? [`${base}-${year}`] : []));
+    }
+    const cache = caches.default;
+    for (const c of [...new Set(candidates)].slice(0, 3)) {
+      // Caché del edge (gratis e ilimitada) en vez de KV, que tiene pocas escrituras/día.
+      const cacheKey = new Request(`https://poster-cache.internal/${c}`);
+      let poster;
+      const hit = await cache.match(cacheKey);
+      if (hit) poster = await hit.text();
+      else {
+        poster = (await fetchPoster(c)) || "";
+        await cache.put(cacheKey, new Response(poster, { headers: { "Cache-Control": "public, max-age=2592000" } }));
+      }
+      if (poster) return new Response(null, { status: 302, headers: { Location: poster, "Cache-Control": "public, max-age=604800" } });
+    }
+    return new Response("Not found", { status: 404, headers: { "Cache-Control": "public, max-age=86400" } });
+  }
+
+  // POST /api/rooms
+  if (parts[0] !== "rooms") return fail("Ruta no encontrada", 404);
+  if (parts.length === 1 && method === "POST") {
+    const body = await readBody(request);
+    const name = String(body.name || "").trim().slice(0, 60) || "Noche de cine";
+    let id;
+    do id = randomId(); while (await env.ROOMS.get(`room:${id}`));
+    const room = { id, name, createdAt: Date.now(), members: [], votes: {}, watched: [] };
+    await saveRoom(env, room);
+    return json(room, 201);
+  }
+
+  const room = await loadRoom(env, parts[1] || "");
+  if (!room) return fail("Sala no encontrada (puede que haya caducado).", 404);
+  room.watched ||= [];
+  const sub = parts[2];
+
+  // GET /api/rooms/:id
+  if (!sub && method === "GET") return json(room);
+
+  // PATCH /api/rooms/:id  { name }
+  if (!sub && method === "PATCH") {
+    const body = await readBody(request);
+    if (body.name) room.name = String(body.name).trim().slice(0, 60);
+    await saveRoom(env, room);
+    return json(room);
+  }
+
+  if (sub === "members") {
+    const mid = parts[3];
+
+    // POST /api/rooms/:id/members  { input }  -> perfil de Letterboxd
+    if (!mid && method === "POST") {
+      const body = await readBody(request);
+      const input = String(body.input || "");
+      let username = parseUsername(input);
+      if (!username && isShortLink(input)) username = await resolveShortLink(input);
+      if (!username) return fail("No reconozco ese usuario o enlace de Letterboxd.");
+      const data = await fetchUser(username);
+      const member = upsertMember(room, {
+        username,
+        name: data.displayName || username,
+        avatar: data.avatar,
+        source: "letterboxd",
+        truncated: data.truncated,
+        films: normalizeFilms(data.films),
+        syncedAt: Date.now(),
+      });
+      await saveRoom(env, room);
+      return json({ room, member });
+    }
+
+    // POST /api/rooms/:id/members/csv  { name, csv }
+    if (mid === "csv" && method === "POST") {
+      const body = await readBody(request);
+      const name = String(body.name || "").trim().slice(0, 40);
+      if (!name) return fail("Indica un nombre para esta persona.");
+      const csv = String(body.csv || "");
+      if (csv.length > 3_000_000) return fail("El CSV es demasiado grande.");
+      const films = parseWatchlistCsv(csv);
+      if (!films.length) return fail("No he encontrado películas en ese CSV.");
+      const username = parseUsername(String(body.username || "")) || null;
+      const member = upsertMember(room, {
+        username, name, avatar: null, source: "csv", truncated: false,
+        films: normalizeFilms(films), syncedAt: Date.now(),
+      });
+      await saveRoom(env, room);
+      return json({ room, member });
+    }
+
+    const member = room.members.find((m) => m.id === mid);
+    if (!member) return fail("Miembro no encontrado.", 404);
+
+    // POST /api/rooms/:id/members/:mid/refresh
+    if (parts[4] === "refresh" && method === "POST") {
+      if (member.source !== "letterboxd") return fail("Este miembro se añadió por CSV: vuelve a subir el archivo.");
+      const data = await fetchUser(member.username);
+      Object.assign(member, {
+        name: data.displayName || member.username, avatar: data.avatar,
+        truncated: data.truncated, films: normalizeFilms(data.films), syncedAt: Date.now(),
+      });
+      await saveRoom(env, room);
+      return json({ room, member });
+    }
+
+    // DELETE /api/rooms/:id/members/:mid
+    if (!parts[4] && method === "DELETE") {
+      room.members = room.members.filter((m) => m.id !== mid);
+      for (const k of Object.keys(room.votes)) {
+        room.votes[k] = room.votes[k].filter((v) => v !== mid);
+        if (!room.votes[k].length) delete room.votes[k];
+      }
+      await saveRoom(env, room);
+      return json({ room });
+    }
+  }
+
+  // POST /api/rooms/:id/votes  { film, voter }  -> alterna el voto
+  if (sub === "votes" && method === "POST") {
+    const { film, voter } = await readBody(request);
+    if (!film || !room.members.some((m) => m.id === voter)) return fail("Elige quién eres antes de votar.");
+    const list = new Set(room.votes[film] || []);
+    list.has(voter) ? list.delete(voter) : list.add(voter);
+    if (list.size) room.votes[film] = [...list]; else delete room.votes[film];
+    await saveRoom(env, room);
+    return json({ room });
+  }
+
+  // POST /api/rooms/:id/watched  { film }  -> marca/desmarca "ya la vimos juntos"
+  if (sub === "watched" && method === "POST") {
+    const { film } = await readBody(request);
+    if (!film) return fail("Falta la película.");
+    const set = new Set(room.watched);
+    set.has(film) ? set.delete(film) : set.add(film);
+    room.watched = [...set];
+    await saveRoom(env, room);
+    return json({ room });
+  }
+
+  return fail("Ruta no encontrada", 404);
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (env.LETTERBOXD_BASE) setBase(env.LETTERBOXD_BASE);
+    if (url.pathname.startsWith("/api/")) {
+      try {
+        return await handleApi(request, env, url);
+      } catch (err) {
+        if (err instanceof LetterboxdError) return fail(err.message, err.status);
+        console.error(err);
+        return fail("Error interno: " + (err && err.message), 500);
+      }
+    }
+    return env.ASSETS.fetch(request);
+  },
+};

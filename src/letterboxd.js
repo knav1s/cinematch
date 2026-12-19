@@ -1,0 +1,205 @@
+// Utilidades para leer datos públicos de Letterboxd (no hay API pública abierta).
+
+let BASE = "https://letterboxd.com";
+/** Solo para pruebas locales: apunta a un servidor falso. */
+export function setBase(url) { BASE = url.replace(/\/$/, ""); }
+const UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
+export const MAX_PAGES = 40; // límite de subpeticiones del plan gratuito de Workers (50)
+
+const RESERVED = new Set(["film", "films", "list", "lists", "members", "search", "settings", "activity", "journal", "showdown", "about", "pro", "sign-in", "create-account"]);
+
+export class LetterboxdError extends Error {
+  constructor(message, status = 400) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export function decodeEntities(str = "") {
+  return str
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(parseInt(d, 10)))
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;|&#39;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&");
+}
+
+export function slugify(str = "") {
+  return str
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/&/g, " and ")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+/** Clave común para cruzar películas de distintas fuentes (scraping y CSV). */
+export function filmKey(name, year) {
+  return slugify(name) + (year ? `|${year}` : "");
+}
+
+/** Extrae el nombre de usuario de "usuario", "@usuario" o cualquier URL de perfil. */
+export function parseUsername(input = "") {
+  let s = input.trim();
+  if (!s) return null;
+  s = s.replace(/^@/, "");
+  const m = s.match(/^(?:https?:\/\/)?(?:www\.)?letterboxd\.com\/([^/?#\s]+)/i);
+  if (m) s = m[1];
+  else if (/[/.:]/.test(s)) return null;
+  s = s.toLowerCase();
+  if (!/^[a-z0-9_]{1,40}$/.test(s) || RESERVED.has(s)) return null;
+  return s;
+}
+
+export function isShortLink(input = "") {
+  return /^(?:https?:\/\/)?boxd\.it\/[A-Za-z0-9]+\/?$/.test(input.trim());
+}
+
+function attr(tag, name) {
+  const m = tag.match(new RegExp(`\\s${name}="([^"]*)"`));
+  return m ? decodeEntities(m[1]) : null;
+}
+
+function splitNameYear(full) {
+  const m = full.match(/^(.*)\s\((\d{4})\)$/);
+  return m ? { name: m[1].trim(), year: Number(m[2]) } : { name: full.trim(), year: null };
+}
+
+/**
+ * Lee las películas de una página de watchlist. Soporta el marcado antiguo
+ * (data-film-slug + <img alt>) y el nuevo (componente LazyPoster con data-item-*).
+ */
+export function parseWatchlistPage(html) {
+  const films = [];
+  const seen = new Set();
+  const tagRe = /<(?:div|li|a)\b[^>]*\sdata-(?:item|film)-slug="[^"]+"[^>]*>/g;
+  let m;
+  while ((m = tagRe.exec(html))) {
+    const tag = m[0];
+    const slug = attr(tag, "data-item-slug") || attr(tag, "data-film-slug");
+    if (!slug || seen.has(slug)) continue;
+    let full = attr(tag, "data-item-full-display-name") || attr(tag, "data-item-name") || attr(tag, "data-film-name");
+    if (!full) {
+      const after = html.slice(m.index, m.index + 1500);
+      const alt = after.match(/<img\b[^>]*\salt="([^"]*)"/);
+      if (alt) full = decodeEntities(alt[1]).replace(/^Poster for /, "");
+    }
+    if (!full) full = slug.replace(/-/g, " ");
+    let { name, year } = splitNameYear(full);
+    const ry = attr(tag, "data-film-release-year");
+    if (!year && ry && /^\d{4}$/.test(ry)) year = Number(ry);
+    seen.add(slug);
+    films.push({ slug, name, year });
+  }
+  return films;
+}
+
+export function parseProfile(html) {
+  const og = html.match(/<meta property="og:title" content="([^"]*)"/);
+  let displayName = og ? decodeEntities(og[1]) : null;
+  if (displayName) displayName = displayName.replace(/[’']s profile.*$/i, "").trim();
+  const av = html.match(/<div class="profile-avatar">[\s\S]*?<img[^>]*src="([^"]+)"/) ||
+    html.match(/class="avatar[^"]*"[^>]*>\s*<img[^>]*src="([^"]+)"/);
+  return { displayName, avatar: av ? av[1] : null };
+}
+
+export function parsePosterFromFilmPage(html) {
+  const ld = html.match(/"image"\s*:\s*"(https:[^"]+)"/);
+  if (ld) return ld[1].replace(/\\\//g, "/");
+  const og = html.match(/<meta property="og:image" content="([^"]+)"/);
+  return og ? decodeEntities(og[1]) : null;
+}
+
+/** CSV exportado desde Letterboxd (watchlist.csv): Date,Name,Year,Letterboxd URI */
+export function parseWatchlistCsv(text) {
+  const rows = parseCsv(text.replace(/^\uFEFF/, ""));
+  if (!rows.length) return [];
+  const header = rows[0].map((h) => h.trim().toLowerCase());
+  const iName = header.indexOf("name");
+  const iYear = header.indexOf("year");
+  const iUri = header.indexOf("letterboxd uri");
+  if (iName === -1) throw new LetterboxdError("El CSV no tiene columna 'Name'. Usa el watchlist.csv de la exportación de Letterboxd.");
+  const films = [];
+  for (const r of rows.slice(1)) {
+    const name = (r[iName] || "").trim();
+    if (!name) continue;
+    const year = iYear >= 0 && /^\d{4}$/.test((r[iYear] || "").trim()) ? Number(r[iYear]) : null;
+    const uri = iUri >= 0 ? (r[iUri] || "").trim() : "";
+    films.push({ slug: null, name, year, uri: uri || null });
+  }
+  return films;
+}
+
+function parseCsv(text) {
+  const rows = [];
+  let row = [], field = "", q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) {
+      if (c === '"' && text[i + 1] === '"') { field += '"'; i++; }
+      else if (c === '"') q = false;
+      else field += c;
+    } else if (c === '"') q = true;
+    else if (c === ",") { row.push(field); field = ""; }
+    else if (c === "\n" || c === "\r") {
+      if (c === "\r" && text[i + 1] === "\n") i++;
+      row.push(field); rows.push(row); row = []; field = "";
+    } else field += c;
+  }
+  if (field || row.length) { row.push(field); rows.push(row); }
+  return rows.filter((r) => r.some((f) => f.trim()));
+}
+
+async function lbFetch(path, opts = {}) {
+  const url = path.startsWith("http") ? path : BASE + path;
+  return fetch(url, {
+    redirect: opts.redirect || "follow",
+    headers: { "User-Agent": UA, Accept: "text/html,application/xhtml+xml", "Accept-Language": "en" },
+    cf: { cacheTtl: 300 },
+  });
+}
+
+export async function resolveShortLink(input) {
+  const url = input.trim().replace(/^(?!https?:\/\/)/, "https://");
+  const res = await lbFetch(url);
+  return parseUsername(res.url);
+}
+
+/** Descarga perfil + todas las páginas de la watchlist de un usuario. */
+export async function fetchUser(username) {
+  const prof = await lbFetch(`/${username}/`);
+  if (prof.status === 404) throw new LetterboxdError(`No existe el usuario "${username}" en Letterboxd.`, 404);
+  if (!prof.ok) throw new LetterboxdError(`Letterboxd ha rechazado la petición (HTTP ${prof.status}). Prueba a subir el CSV de tu watchlist.`, 502);
+  const profile = parseProfile(await prof.text());
+
+  const films = [];
+  const seen = new Set();
+  let truncated = false;
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    const res = await lbFetch(`/${username}/watchlist/page/${page}/`);
+    if (res.status === 404) break;
+    if (!res.ok) {
+      if (page === 1) throw new LetterboxdError(`No se pudo leer la watchlist (HTTP ${res.status}). ¿Es privada? Puedes subir el CSV.`, 502);
+      break;
+    }
+    const html = await res.text();
+    const pageFilms = parseWatchlistPage(html);
+    let added = 0;
+    for (const f of pageFilms) if (!seen.has(f.slug)) { seen.add(f.slug); films.push(f); added++; }
+    if (!added) break;
+    if (!/class="next"/.test(html) && !/rel="next"/.test(html)) break;
+    if (page === MAX_PAGES) truncated = true;
+  }
+  return { username, ...profile, films, truncated };
+}
+
+export async function fetchPoster(slug) {
+  const res = await lbFetch(`/film/${slug}/`);
+  if (!res.ok) return null;
+  return parsePosterFromFilmPage(await res.text());
+}

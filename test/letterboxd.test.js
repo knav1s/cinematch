@@ -1,0 +1,55 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { parseUsername, parseWatchlistPage, parseWatchlistCsv, filmKey, parseProfile, parsePosterFromFilmPage } from "../src/letterboxd.js";
+
+test("parseUsername acepta usuario, @usuario y URLs", () => {
+  assert.equal(parseUsername("Dave"), "dave");
+  assert.equal(parseUsername("@dave_x"), "dave_x");
+  assert.equal(parseUsername("https://letterboxd.com/dave/"), "dave");
+  assert.equal(parseUsername("letterboxd.com/dave/watchlist/"), "dave");
+  assert.equal(parseUsername("https://www.letterboxd.com/dave/films/"), "dave");
+  assert.equal(parseUsername("https://letterboxd.com/film/dune/"), null);
+  assert.equal(parseUsername("https://google.com/dave"), null);
+  assert.equal(parseUsername(""), null);
+});
+
+test("parseWatchlistPage: marcado antiguo (data-film-slug + img alt)", () => {
+  const html = `<ul class="poster-list">
+    <li class="poster-container"><div class="really-lazy-load poster film-poster film-poster-1 linked-film-poster" data-film-id="1" data-film-slug="the-godfather" data-target-link="/film/the-godfather/"><img src="x" class="image" width="125" alt="The Godfather" /></div></li>
+    <li class="poster-container"><div class="poster film-poster" data-film-id="2" data-film-slug="amelie" data-film-release-year="2001"><img alt="Am&eacute;lie &amp; Co" /></div></li>
+  </ul>`;
+  const films = parseWatchlistPage(html);
+  assert.deepEqual(films[0], { slug: "the-godfather", name: "The Godfather", year: null });
+  assert.equal(films[1].slug, "amelie");
+  assert.equal(films[1].year, 2001);
+});
+
+test("parseWatchlistPage: marcado nuevo (LazyPoster, data-item-*)", () => {
+  const html = `<li class="griditem"><div class="react-component" data-component-class="LazyPoster" data-item-name="Perfect Days (2023)" data-item-slug="perfect-days-2023" data-item-link="/film/perfect-days-2023/" data-film-id="9"></div></li>
+  <li class="griditem"><div class="react-component" data-item-full-display-name="Tom &amp; Jerry (2021)" data-item-name="Tom &amp; Jerry" data-item-slug="tom-jerry-2021"></div></li>
+  <li><div data-item-slug="perfect-days-2023" data-item-name="Perfect Days (2023)"></div></li>`;
+  const films = parseWatchlistPage(html);
+  assert.equal(films.length, 2);
+  assert.deepEqual(films[0], { slug: "perfect-days-2023", name: "Perfect Days", year: 2023 });
+  assert.deepEqual(films[1], { slug: "tom-jerry-2021", name: "Tom & Jerry", year: 2021 });
+});
+
+test("parseWatchlistCsv lee el export de Letterboxd", () => {
+  const csv = '\uFEFFDate,Name,Year,Letterboxd URI\r\n2024-01-01,"Crouching Tiger, Hidden Dragon",2000,https://boxd.it/abc\r\n2024-01-02,Amélie,2001,https://boxd.it/def\r\n';
+  const films = parseWatchlistCsv(csv);
+  assert.equal(films.length, 2);
+  assert.equal(films[0].name, "Crouching Tiger, Hidden Dragon");
+  assert.equal(films[0].year, 2000);
+  assert.equal(filmKey(films[1].name, films[1].year), "amelie|2001");
+});
+
+test("filmKey coincide entre fuentes", () => {
+  assert.equal(filmKey("Amélie", 2001), filmKey("Amelie", 2001));
+  assert.equal(filmKey("Tom & Jerry", 2021), "tom-and-jerry|2021");
+});
+
+test("parseProfile y póster", () => {
+  const p = parseProfile(`<meta property="og:title" content="Dave’s profile" /><div class="profile-avatar"><span class="avatar"><img src="https://a.ltrbxd.com/av.jpg" /></span></div>`);
+  assert.deepEqual(p, { displayName: "Dave", avatar: "https://a.ltrbxd.com/av.jpg" });
+  assert.equal(parsePosterFromFilmPage(`<script type="application/ld+json">{"image":"https:\\/\\/a.ltrbxd.com\\/p.jpg"}</script>`), "https://a.ltrbxd.com/p.jpg");
+});

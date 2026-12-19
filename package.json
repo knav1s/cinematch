@@ -1,0 +1,15 @@
+{
+  "name": "cinematch",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Watchlist compartida de Letterboxd para grupos",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "node --test test/*.test.js"
+  },
+  "devDependencies": {
+    "wrangler": "^4.176.0"
+  }
+}

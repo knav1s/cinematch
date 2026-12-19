@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CineMatch · watchlist compartida</title>
+  <meta name="description" content="Junta las watchlists de Letterboxd de tu grupo y descubrid qué películas tenéis en común.">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎬</text></svg>">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <a href="/" class="brand"><span class="dots"><i></i><i></i><i></i></span>CineMatch</a>
+    <div id="room-header" class="room-header hidden">
+      <h1 id="room-name" title="Haz clic para renombrar"></h1>
+      <button id="share-btn" class="btn ghost small">🔗 Copiar enlace</button>
+    </div>
+  </header>
+
+  <!-- Portada -->
+  <main id="home" class="home hidden">
+    <section class="hero">
+      <h2>¿Qué vemos esta noche?</h2>
+      <p>Crea una sala, comparte el enlace y que cada persona añada su perfil de Letterboxd.
+        Veréis al instante las películas que tenéis en común en vuestras watchlists.</p>
+      <form id="create-form" class="row">
+        <input id="create-name" placeholder="Nombre de la sala (ej. Viernes de peli)" maxlength="60">
+        <button class="btn primary">Crear sala</button>
+      </form>
+      <form id="join-form" class="row">
+        <input id="join-code" placeholder="…o pega un código / enlace de sala" required>
+        <button class="btn">Entrar</button>
+      </form>
+      <div id="recent" class="recent"></div>
+    </section>
+  </main>
+
+  <!-- Sala -->
+  <main id="room" class="room hidden">
+    <aside class="panel members">
+      <h3>Personas <span id="member-count" class="muted"></span></h3>
+      <form id="add-form" class="stack">
+        <input id="add-input" placeholder="usuario o enlace de Letterboxd" autocomplete="off" required>
+        <button class="btn primary" id="add-btn">Añadir</button>
+      </form>
+      <details class="csv">
+        <summary>¿Watchlist privada o falla? Sube el CSV</summary>
+        <p class="muted small">En Letterboxd: Settings → Data → Export your data. Dentro del ZIP está <code>watchlist.csv</code>.</p>
+        <form id="csv-form" class="stack">
+          <input id="csv-name" placeholder="Tu nombre" required maxlength="40">
+          <input id="csv-file" type="file" accept=".csv,text/csv" required>
+          <button class="btn">Subir CSV</button>
+        </form>
+      </details>
+      <ul id="member-list" class="member-list"></ul>
+      <label class="whoami">¿Quién eres? <small class="muted">(para votar)</small>
+        <select id="whoami"></select>
+      </label>
+      <div id="affinity" class="affinity"></div>
+    </aside>
+
+    <section class="panel films">
+      <div class="toolbar">
+        <div class="seg" id="mode-seg">
+          <button data-mode="common" class="active">En común</button>
+          <button data-mode="all">Todas</button>
+          <button data-mode="votes">Votadas</button>
+        </div>
+        <label class="min-label">Mínimo <select id="min-select"></select></label>
+        <input id="search" type="search" placeholder="Buscar…">
+        <select id="sort">
+          <option value="match">Más coincidencias</option>
+          <option value="votes">Más votos</option>
+          <option value="title">Título</option>
+          <option value="new">Más recientes</option>
+          <option value="old">Más antiguas</option>
+        </select>
+        <label class="check"><input type="checkbox" id="hide-watched" checked> Ocultar vistas</label>
+        <button id="random-btn" class="btn accent">🎲 Elegir al azar</button>
+      </div>
+      <p id="summary" class="summary"></p>
+      <div id="grid" class="grid"></div>
+      <div id="empty" class="empty hidden"></div>
+    </section>
+  </main>
+
+  <dialog id="pick-dialog">
+    <div class="pick">
+      <img id="pick-poster" alt="" onerror="this.style.visibility='hidden'" onload="this.style.visibility=''">
+      <div>
+        <p class="muted small">La elegida es…</p>
+        <h2 id="pick-title"></h2>
+        <p id="pick-who" class="muted"></p>
+        <div class="row">
+          <a id="pick-link" class="btn ghost" target="_blank" rel="noopener">Ver ficha</a>
+          <button id="pick-again" class="btn">🎲 Otra</button>
+          <button id="pick-close" class="btn primary">Vale</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast"></div>
+  <footer class="foot muted small">Proyecto no oficial: lee datos públicos de Letterboxd, sin relación con Letterboxd Ltd.</footer>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
