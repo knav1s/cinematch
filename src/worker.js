@@ -86,8 +86,9 @@ async function resolveFilm(it, budget) {
   else if (it.n) {
     const base = slugify(String(it.n));
     if (base) {
-      if (it.y) candidates.push(`${base}-${it.y}`);
+      // La más conocida suele tener el slug "limpio"; el sufijo de año es para homónimas.
       candidates.push(base);
+      if (it.y) candidates.push(`${base}-${it.y}`);
     }
   }
   for (const c of candidates) {

@@ -95,7 +95,8 @@ function posterUrl(f) {
 }
 
 // ---------- fichas de películas (duración, géneros, nota, similares) ----------
-const META_STORE = "filmMeta:v1";
+const META_STORE = "filmMeta:v2";
+localStorage.removeItem("filmMeta:v1");
 const metaCache = new Map(); // k -> meta | null (null = no encontrada)
 try {
   for (const [k, v] of Object.entries(JSON.parse(localStorage.getItem(META_STORE) || "{}"))) metaCache.set(k, v);
