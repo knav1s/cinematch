@@ -1,3 +1,5 @@
+import { readLetterboxdExport } from "./zip.js";
+
 const $ = (s) => document.querySelector(s);
 const COLORS = ["#f5a524", "#2fcf6f", "#3fb5f0", "#e5484d", "#b07cff", "#ff7ab6", "#4dd4c4", "#e8d04b", "#ff8a4c", "#8fd14f", "#7aa7ff", "#d9a0ff"];
 const POLL_MS = 15000;
@@ -9,7 +11,8 @@ const state = {
   min: null,
   search: "",
   sort: "match",
-  hideWatched: true,
+  hideWatched: true, // vetadas
+  hideSeen: true, // vistas por alguien (o por el grupo)
   maxRuntime: 0,
   minRuntime: 0,
   genre: "",
@@ -18,7 +21,15 @@ const state = {
   pickPool: [],
   ideas: [], // última tanda de ideas mostradas
   ideasSeen: new Set(),
+  seenIdx: new Map(), // k -> [{ id, r, l }] quién la ha visto y con qué nota
+  skipped: new Set(), // descartadas en modo match (solo en este dispositivo)
+  matchesShown: new Set(),
+  syncing: new Set(),
 };
+
+const myUsername = () => localStorage.getItem("myUsername") || "";
+const setMyUsername = (u) => u && localStorage.setItem("myUsername", u.toLowerCase());
+const stars = (r) => (r ? "★".repeat(Math.floor(r)) + (r % 1 ? "½" : "") : "");
 
 // ---------- utilidades ----------
 const esc = (s = "") => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -176,7 +187,11 @@ function pumpMeta() {
 let renderTimer;
 function scheduleRender() {
   clearTimeout(renderTimer);
-  renderTimer = setTimeout(() => { if (state.room) renderFilms(); }, 250);
+  renderTimer = setTimeout(() => {
+    if (!state.room) return;
+    renderFilms();
+    if ($("#match-dialog").open) renderMatchCard();
+  }, 250);
 }
 
 /** ¿Pasa los filtros de duración, género y nota? null = aún no lo sabemos. */
@@ -206,6 +221,7 @@ function showHome() {
   $("#room").classList.add("hidden");
   $("#room-header").classList.add("hidden");
   document.title = "CineMatch · watchlist compartida";
+  if (myUsername() && !$("#create-user").value) $("#create-user").value = myUsername();
   const recent = JSON.parse(localStorage.getItem("recentRooms") || "[]");
   $("#recent").innerHTML = recent.length
     ? `<p class="muted small">Tus salas recientes</p>` + recent.map((r) => `<a href="/r/${esc(r.id)}">${esc(r.name)} <span class="muted small">· ${esc(r.id)}</span></a>`).join("")
@@ -232,26 +248,78 @@ async function openRoom(id) {
 }
 
 function setRoom(room) {
-  const prevCount = state.room ? state.room.members.length : null;
+  const prevCount = state.room && state.room.id === room.id ? state.room.members.length : null;
   room.vetoes ||= {};
   room.extras ||= {};
   room.watched ||= [];
+  room.history ||= [];
   state.room = room;
   const n = room.members.length;
   if (state.min === null || prevCount !== n) state.min = Math.max(1, n);
   if (state.me && !room.members.some((m) => m.id === state.me)) state.me = null;
+  // si ya estoy en la sala con mi usuario, me reconozco solo
+  const mine = myUsername() && room.members.find((m) => m.username === myUsername());
+  if (!state.me && mine) { state.me = mine.id; localStorage.setItem("me:" + room.id, mine.id); }
+  if (state.me && !myUsername()) setMyUsername(memberById(state.me)?.username);
+
+  state.seenIdx = new Map();
+  for (const m of room.members) {
+    for (const f of m.seen || []) {
+      const list = state.seenIdx.get(f.k) || [];
+      list.push({ id: m.id, r: f.r, l: f.l });
+      state.seenIdx.set(f.k, list);
+    }
+  }
   rememberRoom(room);
+  checkMatches(prevCount === null);
   render();
+  autoSync();
+}
+
+/** Mantiene los datos frescos sin que nadie tenga que pulsar nada (una persona cada vez). */
+async function autoSync() {
+  if (state.syncing.size || !state.room) return;
+  const now = Date.now();
+  const roomId = state.room.id;
+  const stale = state.room.members.find((m) => m.username && (!m.seenAt || now - m.seenAt > 12 * 3600e3));
+  const old = state.room.members.find((m) => m.source === "letterboxd" && now - (m.syncedAt || 0) > 24 * 3600e3);
+  const target = stale || old;
+  if (!target) return;
+  state.syncing.add(target.id);
+  try {
+    const path = stale ? `/rooms/${roomId}/members/${target.id}/seen` : `/rooms/${roomId}/members/${target.id}/refresh`;
+    const { room } = await api(path, { method: "POST" });
+    state.syncing.delete(target.id);
+    if (state.room && state.room.id === roomId) setRoom(room);
+  } catch {
+    // no reintentar en esta sesión
+    target.seenAt = now; target.syncedAt = now;
+    state.syncing.delete(target.id);
+  }
+}
+
+/** ¿Hay alguna peli que todos han votado? */
+function checkMatches(silent) {
+  const n = state.room.members.length;
+  if (n < 2) return;
+  for (const [k, votes] of Object.entries(state.room.votes)) {
+    if (votes.length >= n && !state.matchesShown.has(k)) {
+      state.matchesShown.add(k);
+      if (silent || state.room.watched.includes(k)) continue;
+      const f = aggregate().find((x) => x.k === k);
+      if (f) showMatch(f);
+    }
+  }
 }
 
 let pollTimer;
 function startPolling() {
   stopPolling();
   pollTimer = setInterval(async () => {
-    if (document.hidden || !state.room || document.querySelector("dialog[open]")) return;
+    if (document.hidden || !state.room || $("#film-dialog").open) return;
     try {
-      const room = await api(`/rooms/${state.room.id}`);
-      if (room.updatedAt !== state.room.updatedAt) setRoom(room);
+      const room = await api(`/rooms/${state.room.id}?since=${state.room.updatedAt}`);
+      if (!room.unchanged && room.updatedAt !== state.room.updatedAt) setRoom(room);
     } catch { /* silencioso */ }
   }, POLL_MS);
 }
@@ -284,6 +352,7 @@ function decorate(f) {
     votes: room.votes[f.k] || [],
     vetoes: room.vetoes[f.k] || [],
     watched: room.watched.includes(f.k),
+    seenBy: state.seenIdx.get(f.k) || [],
   };
 }
 
@@ -293,7 +362,8 @@ function baseList() {
   let list = aggregate().map(decorate);
   if (state.mode === "common") list = list.filter((f) => f.who.length >= state.min || f.extra);
   if (state.mode === "votes") list = list.filter((f) => f.votes.length);
-  if (state.hideWatched) list = list.filter((f) => !f.watched && !f.vetoes.length);
+  if (state.hideWatched) list = list.filter((f) => !f.vetoes.length);
+  if (state.hideSeen) list = list.filter((f) => !f.watched && !f.seenBy.length);
   if (q) list = list.filter((f) => f.n.toLowerCase().includes(q) || String(f.y || "").includes(q));
   return list;
 }
@@ -330,6 +400,7 @@ function render() {
       <div class="info">
         <b>${esc(m.name)}${m.id === state.me ? " <span class='muted small'>(tú)</span>" : ""}</b>
         <span>${m.films.length} en watchlist${m.truncated ? " (parcial)" : ""} · ${m.source === "csv" ? "CSV" : "@" + esc(m.username)}</span>
+        <span>${state.syncing.has(m.id) ? "sincronizando vistas…" : m.seen ? `${m.seen.length} vistas${m.seenComplete ? "" : " recientes"}` : m.username ? "vistas pendientes" : ""}</span>
       </div>
       ${m.source === "letterboxd" ? `<button data-refresh="${m.id}" title="Actualizar desde Letterboxd">⟳</button>` : ""}
       <button data-remove="${m.id}" title="Quitar">✕</button>
@@ -339,29 +410,74 @@ function render() {
     room.members.map((m) => `<option value="${m.id}" ${m.id === state.me ? "selected" : ""}>${esc(m.name)}</option>`).join("");
 
   renderAffinity();
+  renderHistory();
+  renderJoinBanner();
+  const url = location.origin + "/r/" + room.id;
+  $("#wa-btn").href = "https://wa.me/?text=" + encodeURIComponent(`🎬 ¿Qué vemos? Únete a «${room.name}» y pon tu Letterboxd: ${url}`);
 
   $("#min-select").innerHTML = Array.from({ length: Math.max(n, 1) }, (_, i) => i + 1).reverse()
     .map((v) => `<option value="${v}" ${v === state.min ? "selected" : ""}>${v === n && n > 1 ? `Todos (${v})` : `${v} de ${n || 1}`}</option>`).join("");
   $(".min-label").classList.toggle("hidden", state.mode !== "common" || n < 2);
   document.querySelectorAll("#mode-seg button").forEach((b) => b.classList.toggle("active", b.dataset.mode === state.mode));
   $("#ideas").classList.toggle("hidden", state.mode !== "ideas");
+  $("#foryou").classList.toggle("hidden", state.mode !== "foryou");
 
   renderFilms();
 }
 
 function renderAffinity() {
-  const ms = state.room.members.filter((m) => m.films.length);
+  const ms = state.room.members.filter((m) => m.films.length || m.seen?.length);
   if (ms.length < 2) { $("#affinity").innerHTML = ""; return; }
+  const ratings = new Map(ms.map((m) => [m.id, new Map((m.seen || []).filter((f) => f.r).map((f) => [f.k, f]))]));
   const pairs = [];
   for (let i = 0; i < ms.length; i++) for (let j = i + 1; j < ms.length; j++) {
-    const a = new Set(ms[i].films.map((f) => f.k));
-    const common = ms[j].films.filter((f) => a.has(f.k)).length;
-    const union = a.size + ms[j].films.length - common;
-    pairs.push({ a: ms[i], b: ms[j], common, pct: union ? Math.round((common / union) * 100) : 0 });
+    const a = ms[i], b = ms[j];
+    const wa = new Set(a.films.map((f) => f.k));
+    const common = b.films.filter((f) => wa.has(f.k)).length;
+    // compatibilidad de gustos: diferencia media de nota en las que han puntuado los dos
+    const ra = ratings.get(a.id), rb = ratings.get(b.id);
+    let sum = 0, n = 0, worst = null, best = null;
+    for (const [k, fa] of ra) {
+      const fb = rb.get(k);
+      if (!fb) continue;
+      const diff = Math.abs(fa.r - fb.r);
+      sum += diff; n++;
+      if (!worst || diff > worst.diff) worst = { f: fa, diff, ra: fa.r, rb: fb.r };
+      if (fa.r + fb.r >= 8 && (!best || fa.r + fb.r > best.sum)) best = { f: fa, sum: fa.r + fb.r };
+    }
+    const compat = n >= 5 ? Math.max(0, Math.round(100 - (sum / n) * 25)) : null;
+    pairs.push({ a, b, common, compat, n, worst, best });
   }
-  pairs.sort((x, y) => y.common - x.common);
-  $("#affinity").innerHTML = `<h4>Afinidad por parejas</h4>` + pairs.slice(0, 10).map((p) =>
-    `<div class="pair"><span>${esc(p.a.name)} & ${esc(p.b.name)}</span><span><b>${p.common}</b> <span class="muted">· ${p.pct}%</span></span></div>`).join("");
+  pairs.sort((x, y) => (y.compat ?? -1) - (x.compat ?? -1) || y.common - x.common);
+  $("#affinity").innerHTML = `<h4>Afinidad por parejas</h4>` + pairs.slice(0, 12).map((p) => `
+    <div class="pair">
+      <div class="pair-head"><span>${esc(p.a.name)} & ${esc(p.b.name)}</span>
+        <span>${p.compat !== null ? `<b title="Compatibilidad de gustos según sus notas en ${p.n} películas">🎯 ${p.compat}%</b> · ` : ""}<span class="muted" title="Películas en común en la watchlist">${p.common} en común</span></span></div>
+      ${p.worst && p.worst.diff >= 2 ? `<div class="muted small">⚔️ Os divide: ${esc(p.worst.f.n)} (${stars(p.worst.ra)} vs ${stars(p.worst.rb)})</div>` : ""}
+      ${p.best ? `<div class="muted small">🤝 Os une: ${esc(p.best.f.n)}</div>` : ""}
+    </div>`).join("") +
+    (pairs.some((p) => p.compat !== null) ? "" : `<p class="muted small">La compatibilidad de gustos aparece cuando se sincronizan las notas de Letterboxd.</p>`);
+}
+
+function renderHistory() {
+  const h = state.room.history || [];
+  $("#history").innerHTML = h.length ? `<h4>🍿 Habéis visto</h4>` + h.slice(0, 8).map((x) => `
+    <div class="pair"><a href="${filmUrl(x)}" target="_blank" rel="noopener">${esc(x.n)}</a>
+      <span class="muted small">${new Date(x.at).toLocaleDateString("es", { day: "numeric", month: "short" })}</span></div>`).join("") : "";
+}
+
+function renderJoinBanner() {
+  const room = state.room;
+  const u = myUsername();
+  const isMember = state.me || (u && room.members.some((m) => m.username === u));
+  const b = $("#join-banner");
+  b.classList.toggle("hidden", !!isMember);
+  if (isMember) return;
+  b.innerHTML = u
+    ? `👋 ¿Eres <b>@${esc(u)}</b>? <button class="btn primary small" id="add-me">Añadirme</button>`
+    : room.members.length
+      ? `👋 ¿Te unes? Escribe tu usuario de Letterboxd aquí abajo. Si ya estás, elige quién eres más abajo.`
+      : `👋 Empieza añadiendo tu usuario de Letterboxd.`;
 }
 
 function updateGenreOptions(films) {
@@ -380,6 +496,13 @@ function factsHtml(k) {
   if (m.r) bits.push(fmtRuntime(m.r));
   if (m.rt) bits.push(`★ ${m.rt.toFixed(1)}`);
   return bits.length ? `<div class="facts">${bits.join(" · ")}</div>` : "";
+}
+
+function seenHtml(f) {
+  const by = f.seenBy || state.seenIdx.get(f.k) || [];
+  if (!by.length) return "";
+  const parts = by.slice(0, 3).map((x) => `${esc(memberName(x.id) || "?")}${x.r ? " " + stars(x.r) : ""}${x.l ? " ❤" : ""}`);
+  return `<div class="seen" title="Ya la ha visto">👁 ${parts.join(" · ")}${by.length > 3 ? ` +${by.length - 3}` : ""}</div>`;
 }
 
 function cardHtml(f, n, extraBody = "") {
@@ -401,6 +524,7 @@ function cardHtml(f, n, extraBody = "") {
       </div>
       <div class="title">${esc(f.n)} ${f.y ? `<small>${f.y}</small>` : ""}</div>
       ${factsHtml(f.k)}
+      ${seenHtml(f)}
       ${extraBody}
       <div class="meta">
         <div class="who">${f.who.map(memberById).filter(Boolean).map((m) => avatarHtml(m, true)).join("")}</div>
@@ -412,7 +536,7 @@ function cardHtml(f, n, extraBody = "") {
 function renderFilms() {
   const room = state.room;
   const n = room.members.length;
-  const ideasMode = state.mode === "ideas";
+  const ideasMode = state.mode === "ideas" || state.mode === "foryou";
 
   if (!n) {
     $("#summary").innerHTML = "";
@@ -449,7 +573,7 @@ function renderFilms() {
   if (ideasMode) {
     $("#grid").innerHTML = "";
     $("#empty").classList.add("hidden");
-    renderIdeas();
+    if (state.mode === "ideas") renderIdeas(); else renderForYou();
     return;
   }
 
@@ -477,6 +601,90 @@ function renderIdeas() {
   }).join("");
 }
 
+// ---------- 🎁 Para ti: lo que tus amigos puntuaron alto y tú no has visto ----------
+function recommendationsFor(meId) {
+  const room = state.room;
+  const me = memberById(meId);
+  const mySeen = new Set((me.seen || []).map((f) => f.k));
+  const myWatch = new Set(me.films.map((f) => f.k));
+  const myVetoes = new Set(Object.entries(room.vetoes).filter(([, v]) => v.includes(meId)).map(([k]) => k));
+  const info = new Map();
+  for (const m of room.members) for (const f of m.seen || []) if (!info.has(f.k)) info.set(f.k, f);
+  const out = [];
+  for (const [k, by] of state.seenIdx) {
+    if (mySeen.has(k) || myVetoes.has(k) || room.watched.includes(k)) continue;
+    const fans = by.filter((x) => x.id !== meId && ((x.r && x.r >= 4) || (x.l && !x.r)));
+    if (!fans.length) continue;
+    const avg = fans.reduce((a, x) => a + (x.r || 4), 0) / fans.length;
+    const f = info.get(k);
+    out.push({
+      k, s: f.s, n: f.n, y: f.y, fans, inWatchlist: myWatch.has(k),
+      score: avg + (fans.length - 1) * 0.5 + (myWatch.has(k) ? 1.5 : 0) + fans.filter((x) => x.l).length * 0.2,
+    });
+  }
+  return out.sort((a, b) => b.score - a.score);
+}
+
+/** Lo que yo puntué alto y que un amigo tiene en su watchlist sin ver: para "empujarle". */
+function pushesFrom(meId) {
+  const me = memberById(meId);
+  const loved = (me.seen || []).filter((f) => (f.r && f.r >= 4) || f.l);
+  return state.room.members.filter((m) => m.id !== meId).map((friend) => {
+    const seen = new Set((friend.seen || []).map((f) => f.k));
+    const watch = new Set(friend.films.map((f) => f.k));
+    const films = loved.filter((f) => watch.has(f.k) && !seen.has(f.k)).sort((a, b) => (b.r || 4) - (a.r || 4)).slice(0, 6);
+    return { friend, films };
+  }).filter((x) => x.films.length);
+}
+
+function fanLine(fans) {
+  return fans.map((x) => `${esc(memberName(x.id))} ${x.r ? stars(x.r) : ""}${x.l ? " ❤" : ""}`).join(" · ");
+}
+
+function renderForYou() {
+  const box = $("#foryou");
+  const n = state.room.members.length;
+  if (!state.me) {
+    box.innerHTML = `<p>Elige quién eres (panel de la izquierda) para ver qué te recomiendan tus amigos.</p>`;
+    return;
+  }
+  const anySeen = state.room.members.some((m) => m.id !== state.me && m.seen?.length);
+  if (!anySeen) {
+    box.innerHTML = `<p class="muted">Aquí saldrá lo que tus amigos han visto y puntuado alto en Letterboxd y tú aún no.
+      Las vistas se sincronizan solas al entrar en la sala; para el historial completo, cada uno puede importar su export ZIP (panel de la izquierda).</p>`;
+    return;
+  }
+  const recs = recommendationsFor(state.me);
+  const pass = (r) => passesMetaFilters(r.k) !== false;
+  const inWl = recs.filter((r) => r.inWatchlist && pass(r)).slice(0, 18);
+  const discover = recs.filter((r) => !r.inWatchlist && pass(r)).slice(0, 24);
+  queueMeta([...inWl, ...discover]);
+  state.forYou = [...inWl, ...discover].map((r) => ({ ...r, why: `Recomendada por ${r.fans.map((x) => memberName(x.id)).join(", ")}` }));
+  // la línea "👁 quién la vio y su nota" ya explica por qué se recomienda
+  const cards = (list) => list.map((r) => cardHtml(decorate(aggregate().find((f) => f.k === r.k) || { k: r.k, s: r.s, n: r.n, y: r.y, who: [] }), n)).join("");
+  const pushes = pushesFrom(state.me);
+  box.innerHTML = `
+    ${inWl.length ? `<h3 class="section">📌 Ya la tenías apuntada y a tus amigos les encantó</h3><div class="grid">${cards(inWl)}</div>` : ""}
+    ${discover.length ? `<h3 class="section">✨ Descubre: lo mejor que han visto tus amigos</h3><div class="grid">${cards(discover)}</div>` : ""}
+    ${!inWl.length && !discover.length ? `<p class="muted">Nada nuevo con estos filtros. ¡Ya has visto todo lo que les gusta!</p>` : ""}
+    ${pushes.length ? `<h3 class="section">📤 Para recomendar a tus amigos</h3>
+      <p class="muted small">Te encantaron, las tienen en su watchlist y aún no las han visto. Mándaselas:</p>
+      ${pushes.map(({ friend, films }) => `<div class="push"><b>${esc(friend.name)}</b>${films.map((f) =>
+        `<button class="pill share" data-share="${esc(f.k)}" data-to="${esc(friend.name)}" data-r="${f.r || ""}">${esc(f.n)} ${f.r ? stars(f.r) : "❤"} 📤</button>`).join("")}</div>`).join("")}` : ""}`;
+}
+
+// ---------- compartir una recomendación ----------
+async function shareFilm(f, { to = "", rating = null } = {}) {
+  const meta = metaCache.get(f.k);
+  const url = filmUrl({ ...f, s: f.s || meta?.s });
+  const me = memberName(state.me);
+  const text = `🎬 ${to ? to + ", te" : "Te"} recomiendo «${f.n}»${f.y ? ` (${f.y})` : ""}${rating ? ` — le di ${stars(rating)}` : ""}${meta?.r ? ` · ${fmtRuntime(meta.r)}` : ""}\n${url}${me ? `\n— ${me}, vía CineMatch` : ""}`;
+  if (navigator.share && matchMedia("(pointer: coarse)").matches) {
+    try { await navigator.share({ text }); return; } catch { return; }
+  }
+  window.open("https://wa.me/?text=" + encodeURIComponent(text), "_blank", "noopener");
+}
+
 function pickSeeds(perMember) {
   const multi = new Set(aggregate().filter((f) => f.who.length > 1).map((f) => f.k));
   const watched = new Set(state.room.watched);
@@ -502,7 +710,7 @@ async function similarIdeas() {
 
   const owners = new Map(); // k -> Set(memberId) que la tienen en su watchlist
   for (const m of members) for (const f of m.films) (owners.get(f.k) || owners.set(f.k, new Set()).get(f.k)).add(m.id);
-  const blocked = new Set([...room.watched, ...Object.keys(room.vetoes)]);
+  const blocked = new Set([...room.watched, ...Object.keys(room.vetoes), ...(state.hideSeen ? state.seenIdx.keys() : [])]);
 
   const cands = new Map();
   for (const seed of seeds) {
@@ -561,7 +769,7 @@ async function aiIdeas() {
     status.textContent = "Comprobando que existen en Letterboxd…";
     await ensureMeta(items);
     // Solo las que existen de verdad (la IA a veces se inventa cosas) y pasan los filtros
-    const ok = items.filter((i) => metaCache.get(i.k) && passesMetaFilters(i.k) === true);
+    const ok = items.filter((i) => metaCache.get(i.k) && passesMetaFilters(i.k) === true && !(state.hideSeen && state.seenIdx.has(i.k)));
     state.ideas = ok.map((i) => ({ ...i, s: metaCache.get(i.k).s, n: metaCache.get(i.k).n || i.n }));
     state.ideas.forEach((i) => state.ideasSeen.add(i.k));
     const dropped = items.length - ok.length;
@@ -575,10 +783,11 @@ async function aiIdeas() {
 }
 
 // ---------- ficha de película ----------
-async function openFilm(k, kicker = "") {
-  const inRoom = aggregate().find((f) => f.k === k);
-  const idea = state.ideas.find((i) => i.k === k);
-  const f = decorate(inRoom || { ...idea, who: [] });
+async function openFilm(k, kicker = "", again = false) {
+  const idea = [...state.ideas, ...(state.forYou || [])].find((i) => i.k === k);
+  const base = findFilm(k);
+  if (!base) return;
+  const f = decorate(base);
   const d = $("#film-dialog");
   $("#fd-kicker").textContent = kicker;
   $("#fd-title").textContent = f.n + (f.y ? ` (${f.y})` : "");
@@ -599,6 +808,7 @@ async function openFilm(k, kicker = "") {
       who.length ? `👀 La quieren ver: <b>${esc(who.join(", "))}</b>` : idea ? `💡 ${esc(idea.why)}` : "",
       votes.length ? `★ Votos: ${esc(votes.join(", "))}` : "",
       vetoes.length ? `👎 Vetada por: ${esc(vetoes.join(", "))}` : "",
+      f.seenBy.length ? `👁 Ya la ${f.seenBy.length > 1 ? "han" : "ha"} visto: ${fanLine(f.seenBy)}` : "",
       f.watched ? "✓ Ya la habéis visto" : "",
     ].filter(Boolean).join("<br>");
     const voted = state.me && f.votes.includes(state.me);
@@ -606,7 +816,9 @@ async function openFilm(k, kicker = "") {
       <a class="btn ghost" href="${filmUrl({ ...f, s: m?.s || f.s })}" target="_blank" rel="noopener">Ver en Letterboxd ↗</a>
       <button class="btn ${voted ? "" : "primary"}" data-vote="${esc(k)}">${voted ? "Quitar voto" : "★ Votar"}</button>
       <button class="btn" data-veto="${esc(k)}">👎 Vetar</button>
-      ${kicker ? `<button class="btn accent" id="fd-again">🎲 Otra</button>` : ""}`;
+      <button class="btn" data-share="${esc(k)}">📤 Recomendar</button>
+      ${f.watched ? "" : `<button class="btn" data-watched="${esc(k)}" title="Marcarla como vista por el grupo y guardarla en el historial">🍿 La vemos</button>`}
+      ${again ? `<button class="btn accent" id="fd-again">🎲 Otra</button>` : ""}`;
     const sims = m?.sim || [];
     if (sims.length) {
       const owners = new Map(aggregate().map((x) => [x.k, x.who]));
@@ -635,9 +847,20 @@ async function withBusy(btn, fn) {
 $("#create-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   await withBusy(e.submitter || $("#create-form button"), async () => {
+    const user = $("#create-user").value.trim();
     const room = await api("/rooms", { method: "POST", body: { name: $("#create-name").value } });
+    if (user) {
+      // te añadimos directamente: un paso menos
+      try {
+        const { member } = await api(`/rooms/${room.id}/members`, { method: "POST", body: { input: user } });
+        setMyUsername(member.username);
+        localStorage.setItem("me:" + room.id, member.id);
+      } catch (err) { toast(err.message, true); }
+    }
     history.pushState(null, "", `/r/${room.id}`);
     route();
+
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
   });
 });
 
@@ -647,16 +870,32 @@ $("#join-form").addEventListener("submit", (e) => {
   const id = (v.match(/\/r\/([a-z0-9]+)/i)?.[1] || v).toLowerCase();
   history.pushState(null, "", `/r/${id}`);
   route();
+
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+});
+
+async function addMember(input) {
+  const { room, member } = await api(`/rooms/${state.room.id}/members`, { method: "POST", body: { input } });
+  // la primera persona que añades sin haber elegido quién eres, eres tú
+  if (!state.me && (!myUsername() || myUsername() === member.username)) {
+    state.me = member.id;
+    localStorage.setItem("me:" + room.id, member.id);
+    setMyUsername(member.username);
+  }
+  setRoom(room);
+  toast(`${member.name}: ${member.films.length} películas en su watchlist. Sincronizando lo que ha visto…`);
+}
+
+$("#join-banner").addEventListener("click", (e) => {
+  const btn = e.target.closest("#add-me");
+  if (btn) withBusy(btn, () => addMember(myUsername()));
 });
 
 $("#add-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   await withBusy($("#add-btn"), async () => {
-    const { room, member } = await api(`/rooms/${state.room.id}/members`, { method: "POST", body: { input: $("#add-input").value } });
+    await addMember($("#add-input").value);
     $("#add-input").value = "";
-    if (!state.me) { state.me = member.id; localStorage.setItem("me:" + room.id, member.id); }
-    setRoom(room);
-    toast(`${member.name}: ${member.films.length} películas cargadas${member.truncated ? " (solo las primeras páginas)" : ""}`);
   });
 });
 
@@ -665,12 +904,15 @@ $("#csv-form").addEventListener("submit", async (e) => {
   const file = $("#csv-file").files[0];
   if (!file) return;
   await withBusy(e.submitter || $("#csv-form button"), async () => {
-    const csv = await file.text();
-    const { room, member } = await api(`/rooms/${state.room.id}/members/csv`, { method: "POST", body: { name: $("#csv-name").value, csv } });
+    const isZip = /\.zip$/i.test(file.name) || file.type.includes("zip");
+    const body = isZip ? await readLetterboxdExport(file) : { csv: await file.text() };
+    body.name = $("#csv-name").value.trim() || body.name || "";
+    if (!body.username && !body.name) throw new Error("Escribe tu nombre para importar el CSV.");
+    const { room, member } = await api(`/rooms/${state.room.id}/members/csv`, { method: "POST", body });
     $("#csv-form").reset();
-    if (!state.me) { state.me = member.id; localStorage.setItem("me:" + room.id, member.id); }
+    if (!state.me) { state.me = member.id; localStorage.setItem("me:" + room.id, member.id); setMyUsername(member.username); }
     setRoom(room);
-    toast(`${member.name}: ${member.films.length} películas cargadas desde CSV`);
+    toast(`${member.name}: ${member.films.length} en watchlist${member.seen ? ` y ${member.seen.length} vistas con sus notas` : ""} importadas`);
   });
 });
 
@@ -698,6 +940,20 @@ $("#whoami").addEventListener("change", (e) => {
   render();
 });
 
+/** Busca una película por clave en la sala, las ideas, "para ti" o lo visto. */
+function findFilm(k) {
+  const inRoom = aggregate().find((f) => f.k === k);
+  if (inRoom) return inRoom;
+  const x = [...state.ideas, ...(state.forYou || [])].find((i) => i.k === k);
+  if (x) return { k, s: x.s, n: x.n, y: x.y, who: [] };
+  for (const m of state.room.members) {
+    const f = (m.seen || []).find((v) => v.k === k);
+    if (f) return { k, s: f.s, n: f.n, y: f.y, who: [] };
+  }
+  const meta = metaCache.get(k);
+  return meta ? { k, s: meta.s, n: meta.n, y: meta.y, who: [] } : null;
+}
+
 async function filmAction(btn) {
   const rid = state.room.id;
   const needMe = () => {
@@ -714,9 +970,18 @@ async function filmAction(btn) {
       if (!needMe()) return;
       setRoom((await api(`/rooms/${rid}/vetoes`, { method: "POST", body: { film: btn.dataset.veto, voter: state.me } })).room);
     } else if (btn.dataset.watched) {
-      setRoom((await api(`/rooms/${rid}/watched`, { method: "POST", body: { film: btn.dataset.watched } })).room);
+      const f = findFilm(btn.dataset.watched);
+      const info = f && { n: f.n, y: f.y, s: f.s || metaCache.get(f.k)?.s };
+      const wasWatched = state.room.watched.includes(btn.dataset.watched);
+      setRoom((await api(`/rooms/${rid}/watched`, { method: "POST", body: { film: btn.dataset.watched, info } })).room);
+      if (!wasWatched && f) toast(`🍿 ¡A disfrutar de «${f.n}»! Luego registradla en Letterboxd.`);
+    } else if (btn.dataset.share) {
+      const f = findFilm(btn.dataset.share);
+      const mine = memberById(state.me)?.seen?.find((x) => x.k === btn.dataset.share);
+      if (f) await shareFilm(f, { to: btn.dataset.to || "", rating: Number(btn.dataset.r) || mine?.r || null });
+      return true;
     } else if (btn.dataset.extra) {
-      const idea = state.ideas.find((i) => i.k === btn.dataset.extra);
+      const idea = [...state.ideas, ...(state.forYou || [])].find((i) => i.k === btn.dataset.extra);
       if (!idea) return;
       setRoom((await api(`/rooms/${rid}/extras`, { method: "POST", body: { film: idea, by: state.me } })).room);
     } else return false;
@@ -724,7 +989,7 @@ async function filmAction(btn) {
   } catch (err) { toast(err.message, true); return true; }
 }
 
-for (const sel of ["#grid", "#ideas-grid"]) {
+for (const sel of ["#grid", "#ideas-grid", "#foryou"]) {
   $(sel).addEventListener("click", async (e) => {
     const btn = e.target.closest("button");
     if (btn) { await filmAction(btn); return; }
@@ -739,7 +1004,7 @@ $("#film-dialog").addEventListener("click", async (e) => {
   if (e.target.closest("#film-close")) return d.close();
   if (e.target.closest("#fd-again")) return pickRandom();
   const btn = e.target.closest("button");
-  if (btn && (await filmAction(btn))) d.close();
+  if (btn && (await filmAction(btn)) && !btn.dataset.share) d.close();
 });
 
 $("#empty").addEventListener("click", (e) => {
@@ -764,6 +1029,7 @@ onFilter("#min-rating", "minRating", true);
 onFilter("#sort", "sort");
 $("#search").addEventListener("input", (e) => { state.search = e.target.value; renderFilms(); });
 $("#hide-watched").addEventListener("change", (e) => { state.hideWatched = e.target.checked; renderFilms(); });
+$("#hide-seen").addEventListener("change", (e) => { state.hideSeen = e.target.checked; renderFilms(); });
 
 $("#similar-btn").addEventListener("click", (e) => withBusy(e.currentTarget, similarIdeas));
 $("#ai-btn").addEventListener("click", (e) => withBusy(e.currentTarget, aiIdeas));
@@ -789,9 +1055,137 @@ function pickRandom() {
   const weights = pool.map((f) => 1 + (f.votes?.length || 0) * 2);
   let r = Math.random() * weights.reduce((a, b) => a + b, 0);
   const f = pool[weights.findIndex((w) => (r -= w) < 0)] || pool[0];
-  openFilm(f.k, "🎲 La elegida es…");
+  openFilm(f.k, "🎲 La elegida es…", true);
 }
 $("#random-btn").addEventListener("click", pickRandom);
+
+// ---------- 🔥 Modo match: cada uno desliza en su móvil ----------
+const match = { queue: [], current: null };
+
+function skippedKey() { return `skipped:${state.room.id}:${state.me}`; }
+function loadSkipped() {
+  try { state.skipped = new Set(JSON.parse(localStorage.getItem(skippedKey()) || "[]")); } catch { state.skipped = new Set(); }
+}
+
+function buildMatchQueue() {
+  const pool = state.mode === "ideas" || state.mode === "foryou" || !state.pickPool.length
+    ? aggregate().map(decorate).filter((f) => !f.watched && !(state.hideSeen && f.seenBy.length))
+    : state.pickPool;
+  const n = state.room.members.length;
+  return pool
+    .filter((f) => !f.votes.includes(state.me) && !f.vetoes.length && !state.skipped.has(f.k))
+    .map((f) => ({ f, w: f.who.length * 3 + f.votes.length * 4 + (f.who.length === n ? 5 : 0) + Math.random() * 3 }))
+    .sort((a, b) => b.w - a.w)
+    .map((x) => x.f);
+}
+
+async function openMatch() {
+  if (!state.me) { toast("Primero elige quién eres (panel de la izquierda).", true); $("#whoami").focus(); return; }
+  // datos frescos: así ves quién ya ha dicho que sí
+  try {
+    const room = await api(`/rooms/${state.room.id}?since=${state.room.updatedAt}`);
+    if (!room.unchanged) setRoom(room);
+  } catch { /* seguimos con lo que hay */ }
+  loadSkipped();
+  match.queue = buildMatchQueue();
+  $("#match-dialog").showModal();
+  nextMatchCard();
+}
+
+function nextMatchCard() {
+  match.current = match.queue.shift() || null;
+  const card = $("#match-card");
+  card.style.transform = "";
+  card.classList.remove("fly-left", "fly-right");
+  if (!match.current) {
+    card.innerHTML = `<div class="match-empty">🙌 ¡Ya lo has valorado todo!<br><span class="muted small">Cuando el resto termine, las que os gusten a todos saldrán como match. Mira la pestaña «Votadas».</span></div>`;
+    $("#match-progress").textContent = "";
+    return;
+  }
+  queueMeta([match.current, ...match.queue.slice(0, 5)]);
+  renderMatchCard();
+}
+
+function renderMatchCard() {
+  const f = match.current;
+  if (!f) return;
+  const n = state.room.members.length;
+  const m = metaCache.get(f.k);
+  const others = f.votes.filter((id) => id !== state.me).map(memberName).filter(Boolean);
+  $("#match-progress").textContent = `${match.queue.length + 1} por valorar`;
+  $("#match-card").innerHTML = `
+    <div class="poster"><div class="ph">${esc(f.n)}</div><img src="${esc(posterUrl(f))}" alt="" onerror="this.remove()" onload="this.previousElementSibling && this.previousElementSibling.remove()"></div>
+    <div class="match-info">
+      <h3>${esc(f.n)} ${f.y ? `<small class="muted">${f.y}</small>` : ""}</h3>
+      <p class="muted small">${[m?.r && fmtRuntime(m.r), m?.rt && `★ ${m.rt.toFixed(1)}`, (m?.g || []).slice(0, 3).map(genreEs).join(", "), m?.d?.[0]].filter(Boolean).map(esc).join(" · ")}</p>
+      ${f.who.length ? `<p class="small">👀 La quieren ver: ${esc(f.who.map(memberName).join(", "))} ${n > 1 ? `(${f.who.length}/${n})` : ""}</p>` : ""}
+      ${others.length ? `<p class="small yes-already">★ Ya dijeron que sí: ${esc(others.join(", "))}</p>` : ""}
+      ${seenHtml(f)}
+    </div>`;
+}
+
+async function matchAnswer(kind) {
+  const f = match.current;
+  if (!f) return;
+  const card = $("#match-card");
+  card.classList.add(kind === "yes" ? "fly-right" : "fly-left");
+  const rid = state.room.id;
+  try {
+    if (kind === "yes") {
+      const { room } = await api(`/rooms/${rid}/votes`, { method: "POST", body: { film: f.k, voter: state.me } });
+      setRoom(room);
+    } else if (kind === "veto") {
+      const { room } = await api(`/rooms/${rid}/vetoes`, { method: "POST", body: { film: f.k, voter: state.me } });
+      setRoom(room);
+    } else {
+      state.skipped.add(f.k);
+      localStorage.setItem(skippedKey(), JSON.stringify([...state.skipped].slice(-2000)));
+    }
+  } catch (err) { toast(err.message, true); }
+  if ($("#match-dialog").open) setTimeout(nextMatchCard, 180);
+}
+
+function showMatch(f) {
+  if ($("#match-dialog").open) $("#match-dialog").close();
+  $("#film-dialog").classList.add("is-match");
+  openFilm(f.k, "🎉 ¡MATCH! A todos os apetece esta");
+}
+
+$("#match-btn").addEventListener("click", openMatch);
+$("#match-yes").addEventListener("click", () => matchAnswer("yes"));
+$("#match-no").addEventListener("click", () => matchAnswer("no"));
+$("#match-veto").addEventListener("click", () => matchAnswer("veto"));
+$("#match-close").addEventListener("click", () => $("#match-dialog").close());
+$("#film-dialog").addEventListener("close", () => $("#film-dialog").classList.remove("is-match"));
+document.addEventListener("keydown", (e) => {
+  if (!$("#match-dialog").open) return;
+  if (e.key === "ArrowRight") matchAnswer("yes");
+  if (e.key === "ArrowLeft") matchAnswer("no");
+});
+(() => {
+  // deslizar con el dedo o el ratón
+  const card = $("#match-card");
+  let x0 = null;
+  card.addEventListener("pointerdown", (e) => { x0 = e.clientX; card.setPointerCapture(e.pointerId); card.classList.add("dragging"); });
+  card.addEventListener("pointermove", (e) => {
+    if (x0 === null) return;
+    const dx = e.clientX - x0;
+    card.style.transform = `translateX(${dx}px) rotate(${dx / 20}deg)`;
+    card.dataset.hint = dx > 60 ? "yes" : dx < -60 ? "no" : "";
+  });
+  const end = (e) => {
+    if (x0 === null) return;
+    const dx = e.clientX - x0;
+    x0 = null;
+    card.classList.remove("dragging");
+    card.dataset.hint = "";
+    if (dx > 100) matchAnswer("yes");
+    else if (dx < -100) matchAnswer("no");
+    else card.style.transform = "";
+  };
+  card.addEventListener("pointerup", end);
+  card.addEventListener("pointercancel", end);
+})();
 
 window.addEventListener("popstate", route);
 document.addEventListener("click", (e) => {
@@ -800,8 +1194,10 @@ document.addEventListener("click", (e) => {
 });
 document.addEventListener("visibilitychange", async () => {
   if (!document.hidden && state.room) {
-    try { const room = await api(`/rooms/${state.room.id}`); if (room.updatedAt !== state.room.updatedAt) setRoom(room); } catch {}
+    try { const room = await api(`/rooms/${state.room.id}?since=${state.room.updatedAt}`); if (!room.unchanged) setRoom(room); } catch {}
   }
 });
 
 route();
+
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});

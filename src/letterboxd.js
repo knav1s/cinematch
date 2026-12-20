@@ -267,3 +267,94 @@ export async function fetchFilmMeta(slug) {
   const finalSlug = (res.url.match(/\/film\/([a-z0-9-]+)\//) || [])[1] || slug;
   return parseFilmMeta(await res.text(), finalSlug);
 }
+
+// ---------- Películas vistas y notas ----------
+// Fuentes, de más completa a menos: export ZIP (en el navegador) > /usuario/films/ > RSS (últimas ~50).
+
+/** Página de /usuario/films/: slug, título y nota (rated-N = N medias estrellas). */
+export function parseFilmsPage(html) {
+  const out = [];
+  const seen = new Set();
+  const chunks = html.split(/<li\b[^>]*class="[^"]*(?:griditem|poster-container)[^"]*"/).slice(1);
+  for (const chunk of chunks) {
+    const [f] = parseWatchlistPage(chunk);
+    if (!f || seen.has(f.slug)) continue;
+    seen.add(f.slug);
+    const r = chunk.match(/\brated-(\d+)\b/);
+    out.push({ ...f, rating: r ? Number(r[1]) / 2 : null, liked: /\bliked\b|icon-liked/.test(chunk) });
+  }
+  return out;
+}
+
+/** RSS del diario: últimas entradas con nota y "me gusta". */
+export function parseRss(xml) {
+  const out = [];
+  for (const [, item] of xml.matchAll(/<item>([\s\S]*?)<\/item>/g)) {
+    const get = (tag) => {
+      const m = item.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`));
+      return m ? decodeEntities(m[1].replace(/^<!\[CDATA\[|\]\]>$/g, "").trim()) : null;
+    };
+    const name = get("letterboxd:filmTitle");
+    if (!name) continue; // entradas de listas, no de películas
+    const link = get("link") || "";
+    const slug = (link.match(/\/film\/([a-z0-9-]+)\//) || [])[1] || null;
+    const rating = get("letterboxd:memberRating");
+    out.push({
+      slug, name, year: Number(get("letterboxd:filmYear")) || null,
+      rating: rating ? Number(rating) : null, liked: get("letterboxd:memberLike") === "Yes",
+      date: get("letterboxd:watchedDate"),
+    });
+  }
+  return out;
+}
+
+/** watched.csv + ratings.csv del export de Letterboxd. */
+export function parseSeenCsv(watchedCsv = "", ratingsCsv = "") {
+  const byKey = new Map();
+  const read = (text, withRating) => {
+    if (!text) return;
+    const rows = parseCsv(text.replace(/^\uFEFF/, ""));
+    const h = (rows[0] || []).map((x) => x.trim().toLowerCase());
+    const iN = h.indexOf("name"), iY = h.indexOf("year"), iR = h.indexOf("rating"), iD = h.indexOf("date");
+    if (iN < 0) return;
+    for (const r of rows.slice(1)) {
+      const name = (r[iN] || "").trim();
+      if (!name) continue;
+      const year = /^\d{4}$/.test((r[iY] || "").trim()) ? Number(r[iY]) : null;
+      const k = filmKey(name, year);
+      const e = byKey.get(k) || { slug: null, name, year, rating: null, liked: false, date: null };
+      if (withRating && iR >= 0 && r[iR]) e.rating = Number(r[iR]) || null;
+      if (iD >= 0 && r[iD] && (!e.date || r[iD] > e.date)) e.date = r[iD];
+      byKey.set(k, e);
+    }
+  };
+  read(watchedCsv, false);
+  read(ratingsCsv, true);
+  return [...byKey.values()];
+}
+
+export const MAX_SEEN_PAGES = 40; // 72 por página ≈ 2.900 películas
+
+/** Vistas de un usuario. Intenta /films/ y, si Letterboxd lo bloquea, el RSS. */
+export async function fetchSeen(username) {
+  const first = await lbFetch(`/${username}/films/`);
+  if (first.ok) {
+    const html = await first.text();
+    const lastPage = Math.min(MAX_SEEN_PAGES, (() => {
+      let last = 1;
+      for (const m of html.matchAll(new RegExp(`/${username}/films/page/(\\d+)/`, "gi"))) last = Math.max(last, Number(m[1]));
+      return last;
+    })());
+    const pages = [html];
+    for (let i = 2; i <= lastPage; i += 6) {
+      const batch = [];
+      for (let p = i; p < i + 6 && p <= lastPage; p++) batch.push(lbFetch(`/${username}/films/page/${p}/`).then((r) => (r.ok ? r.text() : "")));
+      pages.push(...(await Promise.all(batch)));
+    }
+    const films = pages.flatMap(parseFilmsPage);
+    if (films.length) return { source: "films", films, complete: lastPage < MAX_SEEN_PAGES || !/<a [^>]*class="next"/.test(pages[pages.length - 1]) };
+  }
+  const rss = await lbFetch(`/${username}/rss/`);
+  if (!rss.ok) return { source: "none", films: [], complete: false };
+  return { source: "rss", films: parseRss(await rss.text()), complete: false };
+}

@@ -24,6 +24,16 @@ y vea qué películas tienen en común para elegir qué ver.
   - Las ideas se pueden **añadir a la sala** para votarlas con el resto.
 - **Ficha de película** (toca el póster): director, duración, géneros, nota, quién la quiere ver y parecidas.
 - **👎 Vetos**: si alguien no quiere ver una peli, desaparece de la lista (se puede deshacer).
+- **👁 Vistas y notas de Letterboxd**: cada tarjeta muestra quién del grupo ya la ha visto y qué nota le dio.
+  Por defecto se ocultan las que alguien ya vio. Se sincronizan solas (lista de vistas o, si Letterboxd la
+  bloquea, el RSS del diario con lo último) y se pueden completar importando el **export ZIP** de Letterboxd.
+- **🎁 Para ti**: lo que tus amigos puntuaron alto y tú no has visto (primero lo que ya tenías en tu watchlist),
+  y **📤 para recomendar**: lo que te encantó y un amigo tiene pendiente, con un botón para mandárselo por WhatsApp.
+- **🔥 Modo match**: cada persona desliza en su móvil (sí / no / vetar); cuando a todos os apetece la misma, salta el match.
+- **🎯 Compatibilidad de gustos** por parejas según vuestras notas, con la peli que más os une y la que más os divide.
+- **🍿 Historial** de lo que habéis visto juntos.
+- **Fácil de empezar**: pon tu usuario en la portada y la sala se crea contigo dentro; la app te recuerda,
+  te ofrece "Añadirme" al abrir un enlace, comparte por WhatsApp y se puede instalar en el móvil (PWA).
 - **Plan B por CSV**: si una watchlist es privada o Letterboxd bloquea la lectura, se puede subir el
   `watchlist.csv` de *Settings → Data → Export your data*.
 

@@ -1,6 +1,6 @@
 import {
   LetterboxdError, parseUsername, isShortLink, resolveShortLink, fetchUser, fetchFilmMeta,
-  parseWatchlistCsv, filmKey, slugify, setBase,
+  parseWatchlistCsv, parseSeenCsv, fetchSeen, filmKey, slugify, setBase,
 } from "./letterboxd.js";
 import { aiRecommend } from "./ai.js";
 
@@ -41,6 +41,28 @@ function normalizeFilms(films) {
     out.push({ k, s: f.slug || null, n: f.name, y: f.year || null });
   }
   return out;
+}
+
+const MAX_SEEN = 4000;
+
+/** Vistas en formato compacto: {k, s, n, y, r (estrellas), l (me gusta), d (fecha)} */
+function normalizeSeen(films) {
+  const out = new Map();
+  for (const f of films) {
+    const k = filmKey(f.name, f.year);
+    out.set(k, { k, s: f.slug || null, n: f.name, y: f.year || null, r: f.rating ?? null, l: f.liked ? 1 : 0, d: f.date || null });
+  }
+  return [...out.values()];
+}
+
+/** Une vistas nuevas con las que ya había (el RSS solo trae las últimas). */
+function mergeSeen(old = [], fresh = []) {
+  const map = new Map(old.map((f) => [f.k, f]));
+  for (const f of fresh) {
+    const prev = map.get(f.k);
+    map.set(f.k, prev ? { ...prev, ...Object.fromEntries(Object.entries(f).filter(([, v]) => v !== null && v !== 0)) } : f);
+  }
+  return [...map.values()].slice(-MAX_SEEN);
 }
 
 function upsertMember(room, data) {
@@ -158,8 +180,11 @@ async function handleApi(request, env, url) {
   room.extras ||= {};
   const sub = parts[2];
 
-  // GET /api/rooms/:id
-  if (!sub && method === "GET") return json(room);
+  // GET /api/rooms/:id[?since=updatedAt]  -> {unchanged:true} si no ha cambiado (ahorra datos)
+  if (!sub && method === "GET") {
+    if (url.searchParams.get("since") === String(room.updatedAt)) return json({ unchanged: true, updatedAt: room.updatedAt });
+    return json(room);
+  }
 
   // PATCH /api/rooms/:id  { name }
   if (!sub && method === "PATCH") {
@@ -193,26 +218,58 @@ async function handleApi(request, env, url) {
       return json({ room, member });
     }
 
-    // POST /api/rooms/:id/members/csv  { name, csv }
+    // POST /api/rooms/:id/members/csv  { name, csv, username?, watched?, ratings? }
+    // Sirve para el CSV de la watchlist y para el export ZIP completo (leído en el navegador).
     if (mid === "csv" && method === "POST") {
       const body = await readBody(request);
-      const name = String(body.name || "").trim().slice(0, 40);
-      if (!name) return fail("Indica un nombre para esta persona.");
       const csv = String(body.csv || "");
-      if (csv.length > 3_000_000) return fail("El CSV es demasiado grande.");
-      const films = parseWatchlistCsv(csv);
-      if (!films.length) return fail("No he encontrado películas en ese CSV.");
+      const watched = String(body.watched || "");
+      const ratings = String(body.ratings || "");
+      if (csv.length + watched.length + ratings.length > 6_000_000) return fail("El archivo es demasiado grande.");
+      const films = csv ? parseWatchlistCsv(csv) : [];
+      const seen = normalizeSeen(parseSeenCsv(watched, ratings));
+      if (!films.length && !seen.length) return fail("No he encontrado películas en ese archivo.");
       const username = parseUsername(String(body.username || "")) || null;
-      const member = upsertMember(room, {
-        username, name, avatar: null, source: "csv", truncated: false,
-        films: normalizeFilms(films), syncedAt: Date.now(),
-      });
+      const existing = username && room.members.find((m) => m.username === username);
+      let member;
+      if (existing) {
+        // ya estaba (por usuario de Letterboxd): completamos sus datos
+        if (films.length) existing.films = normalizeFilms(films);
+        if (seen.length) Object.assign(existing, { seen: mergeSeen(existing.seen, seen), seenSource: "zip", seenComplete: true, seenAt: Date.now() });
+        existing.syncedAt = Date.now();
+        member = existing;
+      } else {
+        const name = String(body.name || username || "").trim().slice(0, 40);
+        if (!name) return fail("Indica un nombre para esta persona.");
+        member = upsertMember(room, {
+          username, name, avatar: null, source: username ? "letterboxd" : "csv", truncated: false,
+          films: normalizeFilms(films), syncedAt: Date.now(),
+          ...(seen.length ? { seen: mergeSeen([], seen), seenSource: "zip", seenComplete: true, seenAt: Date.now() } : {}),
+        });
+      }
       await saveRoom(env, room);
       return json({ room, member });
     }
 
     const member = room.members.find((m) => m.id === mid);
     if (!member) return fail("Miembro no encontrado.", 404);
+
+    // POST /api/rooms/:id/members/:mid/seen  -> sincroniza vistas y notas desde Letterboxd
+    if (parts[4] === "seen" && method === "POST") {
+      if (!member.username) return fail("Esta persona no tiene usuario de Letterboxd: sube su export ZIP.");
+      const data = await fetchSeen(member.username);
+      const fresh = normalizeSeen(data.films);
+      // Si ya tenía el historial completo (ZIP o /films/), el RSS solo añade lo último.
+      const complete = data.complete || (member.seenComplete && data.source === "rss");
+      Object.assign(member, {
+        seen: data.source === "films" ? mergeSeen([], fresh) : mergeSeen(member.seen, fresh),
+        seenSource: data.source === "rss" && member.seenSource && member.seenSource !== "rss" ? member.seenSource : data.source,
+        seenComplete: !!complete,
+        seenAt: Date.now(),
+      });
+      await saveRoom(env, room);
+      return json({ room, member, source: data.source, count: fresh.length });
+    }
 
     // POST /api/rooms/:id/members/:mid/refresh
     if (parts[4] === "refresh" && method === "POST") {
@@ -295,10 +352,21 @@ async function handleApi(request, env, url) {
 
   // POST /api/rooms/:id/watched  { film }  -> marca/desmarca "ya la vimos juntos"
   if (sub === "watched" && method === "POST") {
-    const { film } = await readBody(request);
+    const { film, info } = await readBody(request);
     if (!film) return fail("Falta la película.");
     const set = new Set(room.watched);
-    set.has(film) ? set.delete(film) : set.add(film);
+    room.history ||= [];
+    if (set.has(film)) {
+      set.delete(film);
+      room.history = room.history.filter((h) => h.k !== film);
+    } else {
+      set.add(film);
+      // historial de sesiones: qué visteis y cuándo
+      if (info && info.n) {
+        room.history.unshift({ k: film, n: String(info.n).slice(0, 150), y: Number(info.y) || null, s: info.s ? String(info.s).slice(0, 120) : null, at: Date.now() });
+        room.history = room.history.slice(0, 100);
+      }
+    }
     room.watched = [...set];
     await saveRoom(env, room);
     return json({ room });

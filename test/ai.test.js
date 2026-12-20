@@ -4,7 +4,7 @@ import { buildPrompt, parseAiResponse, aiRecommend } from "../src/ai.js";
 
 const room = {
   members: [
-    { name: "Ana", films: [{ k: "alien|1979", n: "Alien", y: 1979 }] },
+    { name: "Ana", films: [{ k: "alien|1979", n: "Alien", y: 1979 }], seen: [{ k: "heat|1995", n: "Heat", y: 1995, r: 5 }] },
     { name: "Beto", films: [{ k: "amelie|2001", n: "Amélie", y: 2001 }] },
   ],
   watched: ["alien|1979"],
@@ -18,6 +18,7 @@ test("buildPrompt incluye listas, restricciones y vistas", () => {
   assert.match(txt, /duración máxima: 100 minutos/);
   assert.match(txt, /algo de risa/);
   assert.match(txt, /No recomiendes estas.*Alien \(1979\)/);
+  assert.match(txt, /les encantaron:\n- Ana: Heat \(1995\)/);
 });
 
 test("parseAiResponse acepta objeto, texto con JSON y basura", () => {

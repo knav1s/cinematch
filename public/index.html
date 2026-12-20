@@ -5,7 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>CineMatch · watchlist compartida</title>
   <meta name="description" content="Junta las watchlists de Letterboxd de tu grupo y descubrid qué películas tenéis en común.">
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎬</text></svg>">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <meta property="og:title" content="CineMatch · ¿Qué vemos esta noche?">
+  <meta property="og:description" content="Juntad vuestras watchlists de Letterboxd, ved qué películas tenéis en común y elegid en segundos.">
+  <meta property="og:image" content="https://cinematch.raulromangarces.workers.dev/og.jpg">
+  <meta property="og:type" content="website">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="theme-color" content="#14181c">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/icon-192.png">
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
@@ -14,6 +22,7 @@
     <div id="room-header" class="room-header hidden">
       <h1 id="room-name" title="Haz clic para renombrar"></h1>
       <button id="share-btn" class="btn ghost small">🔗 Copiar enlace</button>
+      <a id="wa-btn" class="btn ghost small" target="_blank" rel="noopener">💬 WhatsApp</a>
     </div>
   </header>
 
@@ -23,9 +32,12 @@
       <h2>¿Qué vemos esta noche?</h2>
       <p>Crea una sala, comparte el enlace y que cada persona añada su perfil de Letterboxd.
         Veréis al instante las películas que tenéis en común en vuestras watchlists.</p>
-      <form id="create-form" class="row">
-        <input id="create-name" placeholder="Nombre de la sala (ej. Viernes de peli)" maxlength="60">
-        <button class="btn primary">Crear sala</button>
+      <form id="create-form" class="stack create">
+        <input id="create-user" placeholder="Tu usuario de Letterboxd (ej. dave)" autocomplete="username" autocapitalize="off">
+        <div class="row">
+          <input id="create-name" placeholder="Nombre de la sala (ej. Viernes de peli)" maxlength="60">
+          <button class="btn primary">Crear sala</button>
+        </div>
       </form>
       <form id="join-form" class="row">
         <input id="join-code" placeholder="…o pega un código / enlace de sala" required>
@@ -39,17 +51,18 @@
   <main id="room" class="room hidden">
     <aside class="panel members">
       <h3>Personas <span id="member-count" class="muted"></span></h3>
+      <div id="join-banner" class="join-banner hidden"></div>
       <form id="add-form" class="stack">
         <input id="add-input" placeholder="usuario o enlace de Letterboxd" autocomplete="off" required>
         <button class="btn primary" id="add-btn">Añadir</button>
       </form>
       <details class="csv">
-        <summary>¿Watchlist privada o falla? Sube el CSV</summary>
-        <p class="muted small">En Letterboxd: Settings → Data → Export your data. Dentro del ZIP está <code>watchlist.csv</code>.</p>
+        <summary>📦 Importar tu export de Letterboxd (más completo)</summary>
+        <p class="muted small">En Letterboxd: <b>Settings → Data → Export your data</b>. Sube el <b>ZIP tal cual</b>: trae tu watchlist, todo lo que has visto y tus notas. También vale solo <code>watchlist.csv</code>.</p>
         <form id="csv-form" class="stack">
-          <input id="csv-name" placeholder="Tu nombre" required maxlength="40">
-          <input id="csv-file" type="file" accept=".csv,text/csv" required>
-          <button class="btn">Subir CSV</button>
+          <input id="csv-file" type="file" accept=".zip,.csv,application/zip,text/csv" required>
+          <input id="csv-name" placeholder="Tu nombre (si subes solo el CSV)" maxlength="40">
+          <button class="btn">Importar</button>
         </form>
       </details>
       <ul id="member-list" class="member-list"></ul>
@@ -57,6 +70,7 @@
         <select id="whoami"></select>
       </label>
       <div id="affinity" class="affinity"></div>
+      <div id="history" class="affinity"></div>
     </aside>
 
     <section class="panel films">
@@ -65,10 +79,12 @@
           <button data-mode="common" class="active">En común</button>
           <button data-mode="all">Todas</button>
           <button data-mode="votes">Votadas</button>
+          <button data-mode="foryou">🎁 Para ti</button>
           <button data-mode="ideas">💡 Ideas</button>
         </div>
         <label class="min-label">Mínimo <select id="min-select"></select></label>
-        <button id="random-btn" class="btn accent">🎲 Elegir al azar</button>
+        <button id="match-btn" class="btn primary">🔥 Modo match</button>
+        <button id="random-btn" class="btn accent">🎲 Al azar</button>
       </div>
       <div class="toolbar filters">
         <label class="field">⏱ Tenemos
@@ -109,7 +125,8 @@
           <option value="new">Más recientes</option>
           <option value="old">Más antiguas</option>
         </select>
-        <label class="check"><input type="checkbox" id="hide-watched" checked> Ocultar vistas y vetadas</label>
+        <label class="check"><input type="checkbox" id="hide-seen" checked> Ocultar las que alguien ya vio</label>
+        <label class="check"><input type="checkbox" id="hide-watched" checked> Ocultar vetadas</label>
       </div>
       <p id="summary" class="summary"></p>
       <p id="meta-status" class="meta-status hidden"></p>
@@ -126,6 +143,8 @@
         <p id="ideas-status" class="muted small"></p>
         <div id="ideas-grid" class="grid"></div>
       </div>
+
+      <div id="foryou" class="ideas hidden"></div>
 
       <div id="grid" class="grid"></div>
       <div id="empty" class="empty hidden"></div>
@@ -145,6 +164,18 @@
       </div>
     </div>
     <div id="fd-similar"></div>
+  </dialog>
+
+  <dialog id="match-dialog" class="match-dialog">
+    <button class="close" id="match-close" aria-label="Cerrar">✕</button>
+    <p class="muted small center" id="match-progress"></p>
+    <div id="match-card" class="match-card"></div>
+    <div class="match-actions">
+      <button class="round no" id="match-no" title="No me apetece (←)">✕</button>
+      <button class="round veto" id="match-veto" title="Vetar: que no salga más">👎</button>
+      <button class="round yes" id="match-yes" title="¡Me apetece! (→)">★</button>
+    </div>
+    <p class="muted small center">Desliza o usa las flechas ← →. Cuando a todos os apetezca la misma: 🎉 match.</p>
   </dialog>
 
   <div id="toast" class="toast"></div>

@@ -20,8 +20,18 @@ export function buildPrompt(room, { mood, minRuntime, maxRuntime, exclude }) {
     .filter((m) => m.films.length)
     .map((m) => `- ${m.name}: ${sample(m.films, PER_MEMBER).map(fmtFilm).join("; ")}`)
     .join("\n");
+  // sus favoritas (nota alta o "me gusta") dicen mucho más de su gusto que la watchlist
+  const favs = room.members
+    .map((m) => ({ m, f: (m.seen || []).filter((f) => (f.r && f.r >= 4.5) || f.l) }))
+    .filter((x) => x.f.length)
+    .map(({ m, f }) => `- ${m.name}: ${sample(f, 20).map(fmtFilm).join("; ")}`)
+    .join("\n");
+  const seenAll = room.members.flatMap((m) => m.seen || []);
   const watched = new Set(room.watched || []);
-  const seen = room.members.flatMap((m) => m.films).filter((f) => watched.has(f.k)).map(fmtFilm);
+  const seen = [
+    ...room.members.flatMap((m) => m.films).filter((f) => watched.has(f.k)).map(fmtFilm),
+    ...sample(seenAll, 40).map(fmtFilm),
+  ];
   const rules = [];
   if (minRuntime) rules.push(`duración mínima: ${minRuntime} minutos`);
   if (maxRuntime) rules.push(`duración máxima: ${maxRuntime} minutos (es estricto: tienen ese tiempo)`);
@@ -40,6 +50,7 @@ export function buildPrompt(room, { mood, minRuntime, maxRuntime, exclude }) {
       content:
         `Un grupo quiere ver una película juntos, pero apenas tienen películas en común en sus watchlists.\n` +
         `Estas son muestras de lo que cada persona quiere ver:\n${lists}\n\n` +
+        (favs ? `Y estas son películas que ya vieron y les encantaron:\n${favs}\n\n` : "") +
         `Recomienda 8 películas que puedan gustar a TODOS a la vez, buscando el punto en común entre sus gustos ` +
         `(géneros, directores, épocas, tono). Pueden ser películas de alguna de las listas si encajan con el resto, ` +
         `o películas nuevas.\n` +

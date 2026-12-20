@@ -85,3 +85,34 @@ test("parseFilmMeta lee una ficha real de Letterboxd", async () => {
   assert.equal(m.sim.length, 6);
   assert.deepEqual(m.sim[0], { s: "no-other-choice-2025", n: "No Other Choice", y: 2025 });
 });
+
+test("parseRss lee el diario real (nota, me gusta, fecha)", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { parseRss } = await import("../src/letterboxd.js");
+  const items = parseRss(readFileSync(new URL("./fixtures/rss.xml", import.meta.url), "utf8"));
+  assert.ok(items.length >= 1);
+  assert.deepEqual(items[0], { slug: "deadpool-wolverine", name: "Deadpool & Wolverine", year: 2024, rating: 3.5, liked: true, date: "2026-12-19" });
+});
+
+test("parseFilmsPage lee notas (rated-N) y me gusta", async () => {
+  const { parseFilmsPage } = await import("../src/letterboxd.js");
+  const html = `<ul class="grid">
+    <li class="griditem"><div class="react-component" data-item-name="Alien (1979)" data-item-slug="alien"></div>
+      <p class="poster-viewingdata"><span class="rating -tiny -darker rated-9"> ★★★★½ </span> <span class="like liked-micro has-icon icon-liked icon-16"></span></p></li>
+    <li class="griditem"><div class="react-component" data-item-name="Cats (2019)" data-item-slug="cats-2019"></div><p class="poster-viewingdata"></p></li>
+  </ul>`;
+  assert.deepEqual(parseFilmsPage(html), [
+    { slug: "alien", name: "Alien", year: 1979, rating: 4.5, liked: true },
+    { slug: "cats-2019", name: "Cats", year: 2019, rating: null, liked: false },
+  ]);
+});
+
+test("parseSeenCsv une watched.csv y ratings.csv", async () => {
+  const { parseSeenCsv } = await import("../src/letterboxd.js");
+  const watched = "Date,Name,Year,Letterboxd URI\n2024-01-01,Alien,1979,https://boxd.it/a\n2024-02-01,Cats,2019,https://boxd.it/b\n";
+  const ratings = "Date,Name,Year,Letterboxd URI,Rating\n2024-01-02,Alien,1979,https://boxd.it/a,4.5\n";
+  const seen = parseSeenCsv(watched, ratings);
+  assert.equal(seen.length, 2);
+  assert.equal(seen.find((f) => f.name === "Alien").rating, 4.5);
+  assert.equal(seen.find((f) => f.name === "Cats").rating, null);
+});
