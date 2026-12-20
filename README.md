@@ -40,7 +40,9 @@ y vea qué películas tienen en común para elegir qué ver.
 ## Cómo funciona
 
 - **Cloudflare Workers** (plan gratuito) sirve la web estática (`public/`) y una pequeña API (`src/worker.js`).
-- **Cloudflare KV** guarda las salas (caducan a los 90 días sin cambios).
+- **Cloudflare D1** (SQLite) guarda las salas: una fila por persona y otra por cada voto/veto, así que dos
+  personas votando a la vez nunca se pisan. Las tablas se crean solas (`src/store.js`) y las salas sin
+  cambios en 90 días se borran. Las salas antiguas de **KV** se migran solas a D1 la primera vez que se abren.
 - Las fichas de película se leen de Letterboxd bajo demanda y se guardan en la caché de Cloudflare (30 días).
 - **Workers AI** (binding `AI`) para las ideas con IA. Si no está disponible, el resto funciona igual.
 - Letterboxd no tiene API pública abierta, así que el Worker lee las páginas públicas de la watchlist
@@ -84,7 +86,9 @@ Workers AI en local necesita `npx wrangler login`; sin sesión, usa una copia de
 
 ## Límites del plan gratuito
 
-100.000 peticiones/día en Workers y 1.000 escrituras/día en KV (cada alta, voto o cambio en una sala es
-una escritura): de sobra para grupos de amigos. Máximo 12 personas por sala.
+- Workers: 100.000 peticiones/día.
+- D1: 100.000 filas escritas/día (un voto ≈ 2 filas) y 5 millones leídas/día. El sondeo de cada 15 s lee 1 sola fila.
+- Workers AI: cupo diario gratuito (si se agota, la app lo avisa y se puede usar "Parecidas").
+- Máximo 12 personas por sala.
 
 > Proyecto no oficial, sin relación con Letterboxd Ltd. Solo lee información pública.

@@ -8,7 +8,10 @@
     "not_found_handling": "single-page-application",
     "run_worker_first": ["/api/*"]
   },
-  // Wrangler crea el namespace KV automáticamente en el primer deploy.
+  // Base de datos de las salas (D1). Wrangler la crea sola en el primer deploy
+  // y las tablas se crean solas en la primera petición (src/store.js).
+  "d1_databases": [{ "binding": "DB", "database_name": "cinematch" }],
+  // KV antiguo: solo se lee para migrar a D1 las salas creadas antes del cambio.
   "kv_namespaces": [{ "binding": "ROOMS" }],
   // Workers AI (cupo gratuito diario) para la función "✨ Ideas con IA".
   "ai": { "binding": "AI" }

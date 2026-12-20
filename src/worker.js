@@ -3,8 +3,8 @@ import {
   parseWatchlistCsv, parseSeenCsv, fetchSeen, filmKey, slugify, setBase,
 } from "./letterboxd.js";
 import { aiRecommend } from "./ai.js";
+import { Store } from "./store.js";
 
-const ROOM_TTL = 60 * 60 * 24 * 90; // las salas caducan a los 90 días sin cambios
 const MAX_MEMBERS = 12;
 
 const json = (data, status = 200, headers = {}) =>
@@ -19,16 +19,6 @@ function randomId(len = 6) {
   const alphabet = "abcdefghjkmnpqrstuvwxyz23456789";
   const bytes = crypto.getRandomValues(new Uint8Array(len));
   return [...bytes].map((b) => alphabet[b % alphabet.length]).join("");
-}
-
-async function loadRoom(env, id) {
-  if (!/^[a-z0-9]{4,12}$/.test(id)) return null;
-  return env.ROOMS.get(`room:${id}`, "json");
-}
-
-async function saveRoom(env, room) {
-  room.updatedAt = Date.now();
-  await env.ROOMS.put(`room:${room.id}`, JSON.stringify(room), { expirationTtl: ROOM_TTL });
 }
 
 function normalizeFilms(films) {
@@ -163,35 +153,43 @@ async function handleApi(request, env, url) {
 
   // POST /api/rooms
   if (parts[0] !== "rooms") return fail("Ruta no encontrada", 404);
+  if (!env.DB) return fail("Falta la base de datos (binding DB de D1).", 500);
+  const store = await new Store(env).init();
+
   if (parts.length === 1 && method === "POST") {
     const body = await readBody(request);
     const name = String(body.name || "").trim().slice(0, 60) || "Noche de cine";
     let id;
-    do id = randomId(); while (await env.ROOMS.get(`room:${id}`));
-    const room = { id, name, createdAt: Date.now(), members: [], votes: {}, vetoes: {}, watched: [] };
-    await saveRoom(env, room);
-    return json(room, 201);
+    do id = randomId(); while (await store.exists(id));
+    await store.createRoom(id, name);
+    return json(await store.getRoom(id), 201);
   }
 
-  const room = await loadRoom(env, parts[1] || "");
-  if (!room) return fail("Sala no encontrada (puede que haya caducado).", 404);
-  room.watched ||= [];
-  room.vetoes ||= {};
-  room.extras ||= {};
+  const roomId = parts[1] || "";
   const sub = parts[2];
 
-  // GET /api/rooms/:id[?since=updatedAt]  -> {unchanged:true} si no ha cambiado (ahorra datos)
+  // GET /api/rooms/:id[?since=updatedAt]  -> {unchanged:true} si no ha cambiado (lee 1 sola fila)
   if (!sub && method === "GET") {
-    if (url.searchParams.get("since") === String(room.updatedAt)) return json({ unchanged: true, updatedAt: room.updatedAt });
-    return json(room);
+    const since = url.searchParams.get("since");
+    if (since) {
+      const v = await store.version(roomId);
+      if (v === null) return fail("Sala no encontrada (puede que haya caducado).", 404);
+      if (String(v) === since) return json({ unchanged: true, updatedAt: v });
+    }
   }
+
+  const room = await store.getRoom(roomId);
+  if (!room) return fail("Sala no encontrada (puede que haya caducado).", 404);
+  const fresh = async () => store.getRoom(room.id);
+
+  if (!sub && method === "GET") return json(room);
 
   // PATCH /api/rooms/:id  { name }
   if (!sub && method === "PATCH") {
     const body = await readBody(request);
-    if (body.name) room.name = String(body.name).trim().slice(0, 60);
-    await saveRoom(env, room);
-    return json(room);
+    const name = String(body.name || "").trim().slice(0, 60);
+    if (name) await store.renameRoom(room.id, name);
+    return json(await fresh());
   }
 
   if (sub === "members") {
@@ -214,8 +212,8 @@ async function handleApi(request, env, url) {
         films: normalizeFilms(data.films),
         syncedAt: Date.now(),
       });
-      await saveRoom(env, room);
-      return json({ room, member });
+      await store.saveMember(room.id, member);
+      return json({ room: await fresh(), member });
     }
 
     // POST /api/rooms/:id/members/csv  { name, csv, username?, watched?, ratings? }
@@ -247,8 +245,8 @@ async function handleApi(request, env, url) {
           ...(seen.length ? { seen: mergeSeen([], seen), seenSource: "zip", seenComplete: true, seenAt: Date.now() } : {}),
         });
       }
-      await saveRoom(env, room);
-      return json({ room, member });
+      await store.saveMember(room.id, member);
+      return json({ room: await fresh(), member });
     }
 
     const member = room.members.find((m) => m.id === mid);
@@ -258,17 +256,17 @@ async function handleApi(request, env, url) {
     if (parts[4] === "seen" && method === "POST") {
       if (!member.username) return fail("Esta persona no tiene usuario de Letterboxd: sube su export ZIP.");
       const data = await fetchSeen(member.username);
-      const fresh = normalizeSeen(data.films);
+      const latest = normalizeSeen(data.films);
       // Si ya tenía el historial completo (ZIP o /films/), el RSS solo añade lo último.
       const complete = data.complete || (member.seenComplete && data.source === "rss");
       Object.assign(member, {
-        seen: data.source === "films" ? mergeSeen([], fresh) : mergeSeen(member.seen, fresh),
+        seen: data.source === "films" ? mergeSeen([], latest) : mergeSeen(member.seen, latest),
         seenSource: data.source === "rss" && member.seenSource && member.seenSource !== "rss" ? member.seenSource : data.source,
         seenComplete: !!complete,
         seenAt: Date.now(),
       });
-      await saveRoom(env, room);
-      return json({ room, member, source: data.source, count: fresh.length });
+      await store.saveMember(room.id, member);
+      return json({ room: await fresh(), member, source: data.source, count: latest.length });
     }
 
     // POST /api/rooms/:id/members/:mid/refresh
@@ -279,21 +277,14 @@ async function handleApi(request, env, url) {
         name: data.displayName || member.username, avatar: data.avatar,
         truncated: data.truncated, films: normalizeFilms(data.films), syncedAt: Date.now(),
       });
-      await saveRoom(env, room);
-      return json({ room, member });
+      await store.saveMember(room.id, member);
+      return json({ room: await fresh(), member });
     }
 
     // DELETE /api/rooms/:id/members/:mid
     if (!parts[4] && method === "DELETE") {
-      room.members = room.members.filter((m) => m.id !== mid);
-      for (const map of [room.votes, room.vetoes]) {
-        for (const k of Object.keys(map)) {
-          map[k] = map[k].filter((v) => v !== mid);
-          if (!map[k].length) delete map[k];
-        }
-      }
-      await saveRoom(env, room);
-      return json({ room });
+      await store.deleteMember(room.id, mid);
+      return json({ room: await fresh() });
     }
   }
 
@@ -301,18 +292,8 @@ async function handleApi(request, env, url) {
   if ((sub === "votes" || sub === "vetoes") && method === "POST") {
     const { film, voter } = await readBody(request);
     if (!film || !room.members.some((m) => m.id === voter)) return fail("Elige quién eres antes de votar.");
-    const map = sub === "votes" ? room.votes : room.vetoes;
-    const other = sub === "votes" ? room.vetoes : room.votes;
-    const list = new Set(map[film] || []);
-    if (list.has(voter)) list.delete(voter);
-    else {
-      list.add(voter);
-      // votar y vetar la misma peli a la vez no tiene sentido
-      if (other[film]) { other[film] = other[film].filter((v) => v !== voter); if (!other[film].length) delete other[film]; }
-    }
-    if (list.size) map[film] = [...list]; else delete map[film];
-    await saveRoom(env, room);
-    return json({ room });
+    await store.toggleMark(room.id, sub === "votes" ? "vote" : "veto", String(film).slice(0, 160), voter);
+    return json({ room: await fresh() });
   }
 
   // POST /api/rooms/:id/ai  { mood, minRuntime, maxRuntime, exclude: [titles] }
@@ -332,44 +313,28 @@ async function handleApi(request, env, url) {
     }
   }
 
-  // POST /api/rooms/:id/extras  { film: {k, s, n, y} }  -> añade/quita una sugerida a la sala
+  // POST /api/rooms/:id/extras  { film: {k, s, n, y, why}, by }  -> añade/quita una sugerida a la sala
   if (sub === "extras" && method === "POST") {
     const { film, by } = await readBody(request);
     if (!film || !film.k || !film.n) return fail("Falta la película.");
-    room.extras ||= {};
-    if (room.extras[film.k]) delete room.extras[film.k];
-    else {
-      if (Object.keys(room.extras).length >= 60) return fail("Ya hay demasiadas sugerencias en la sala.");
-      room.extras[film.k] = {
-        k: String(film.k).slice(0, 160), s: film.s ? String(film.s).slice(0, 120) : null,
-        n: String(film.n).slice(0, 150), y: Number(film.y) || null,
-        by: room.members.some((m) => m.id === by) ? by : null, why: String(film.why || "").slice(0, 300),
-      };
-    }
-    await saveRoom(env, room);
-    return json({ room });
+    const ok = await store.toggleExtra(room.id, {
+      k: String(film.k).slice(0, 160), s: film.s ? String(film.s).slice(0, 120) : null,
+      n: String(film.n).slice(0, 150), y: Number(film.y) || null,
+      by: room.members.some((m) => m.id === by) ? by : null, why: String(film.why || "").slice(0, 300),
+    });
+    if (!ok) return fail("Ya hay demasiadas sugerencias en la sala.");
+    return json({ room: await fresh() });
   }
 
-  // POST /api/rooms/:id/watched  { film }  -> marca/desmarca "ya la vimos juntos"
+  // POST /api/rooms/:id/watched  { film, info }  -> marca/desmarca "ya la vimos juntos" (y el historial)
   if (sub === "watched" && method === "POST") {
     const { film, info } = await readBody(request);
     if (!film) return fail("Falta la película.");
-    const set = new Set(room.watched);
-    room.history ||= [];
-    if (set.has(film)) {
-      set.delete(film);
-      room.history = room.history.filter((h) => h.k !== film);
-    } else {
-      set.add(film);
-      // historial de sesiones: qué visteis y cuándo
-      if (info && info.n) {
-        room.history.unshift({ k: film, n: String(info.n).slice(0, 150), y: Number(info.y) || null, s: info.s ? String(info.s).slice(0, 120) : null, at: Date.now() });
-        room.history = room.history.slice(0, 100);
-      }
-    }
-    room.watched = [...set];
-    await saveRoom(env, room);
-    return json({ room });
+    const clean = info && info.n
+      ? { n: String(info.n).slice(0, 150), y: Number(info.y) || null, s: info.s ? String(info.s).slice(0, 120) : null }
+      : null;
+    await store.toggleWatched(room.id, String(film).slice(0, 160), clean);
+    return json({ room: await fresh() });
   }
 
   return fail("Ruta no encontrada", 404);
