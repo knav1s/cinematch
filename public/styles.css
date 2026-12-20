@@ -182,3 +182,23 @@ dialog .close { position: absolute; top: 10px; right: 10px; background: none; bo
 #film-dialog.is-match #fd-kicker { color: var(--green); font-size: 16px; font-weight: 700; }
 #foryou .grid + .section { margin-top: 32px; }
 .join-banner.nudge { background: rgba(245, 165, 36, .08); border-color: rgba(245, 165, 36, .4); font-size: 13px; }
+
+/* ---------- dónde ver ---------- */
+.providers { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-top: 2px; }
+.providers img { width: 22px; height: 22px; border-radius: 5px; opacity: .85; }
+.providers img.mine { opacity: 1; outline: 2px solid var(--green); outline-offset: 1px; }
+.where { margin-top: 16px; }
+.where h4 { margin: 0 0 10px; font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.where-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; }
+.where-kind { font-size: 12px; color: var(--muted); width: 92px; flex: none; }
+.where-item { display: inline-flex; align-items: center; gap: 6px; background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 3px 9px 3px 3px; color: var(--text); text-decoration: none; font-size: 12.5px; }
+.where-item img { width: 24px; height: 24px; border-radius: 5px; }
+.where-item:hover { border-color: var(--muted); }
+.where-item.mine { border-color: var(--green); }
+.where-item.mine::after { content: "✓"; color: var(--green); font-weight: 700; }
+.attribution a { color: var(--muted); }
+.platforms-list { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 14px 0; }
+.platform { display: flex; align-items: center; gap: 8px; background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 9px 10px; cursor: pointer; }
+.platform:has(input:checked) { border-color: var(--green); }
+#platforms-dialog h3 { margin: 0 0 6px; }
+@media (max-width: 800px) { .where-kind { width: 100%; } }

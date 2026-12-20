@@ -125,6 +125,8 @@
           <option value="new">Más recientes</option>
           <option value="old">Más antiguas</option>
         </select>
+        <button type="button" id="platforms-btn" class="btn small">📺 Plataformas</button>
+        <label class="check hidden" id="only-platforms-label"><input type="checkbox" id="only-platforms"> Solo en vuestras plataformas</label>
         <label class="check"><input type="checkbox" id="hide-seen" checked> Ocultar las que alguien ya vio</label>
         <label class="check"><input type="checkbox" id="hide-watched" checked> Ocultar vetadas</label>
       </div>
@@ -163,6 +165,7 @@
         <div class="row" id="fd-actions"></div>
       </div>
     </div>
+    <div id="fd-where"></div>
     <div id="fd-similar"></div>
   </dialog>
 
@@ -176,6 +179,15 @@
       <button class="round yes" id="match-yes" title="¡Me apetece! (→)">★</button>
     </div>
     <p class="muted small center">Desliza o usa las flechas ← →. Cuando a todos os apetezca la misma: 🎉 match.</p>
+  </dialog>
+
+  <dialog id="platforms-dialog">
+    <button class="close" id="platforms-close" aria-label="Cerrar">✕</button>
+    <h3>📺 ¿Qué plataformas tenéis?</h3>
+    <p class="muted small">Marca las que tenéis (entre todos los que vais a verla). Las películas mostrarán dónde están y podréis filtrar solo las que podéis ver ya. Se guarda en este dispositivo.</p>
+    <div id="platforms-list" class="platforms-list"></div>
+    <label class="check"><input type="checkbox" id="platforms-free"> Incluir las gratis (RTVE Play, Pluto TV…)</label>
+    <div class="row" style="margin-top:14px"><button class="btn primary" id="platforms-save">Guardar</button></div>
   </dialog>
 
   <div id="toast" class="toast"></div>

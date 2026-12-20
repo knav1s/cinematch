@@ -250,8 +250,11 @@ export function parseFilmMeta(html, slug) {
     const end = html.indexOf("</section>", si);
     similar = parseWatchlistPage(html.slice(si, end > si ? end : si + 20000)).slice(0, 12);
   }
+  const tmdb = (html.match(/data-tmdb-id="(\d+)"/) || [])[1];
+  const imdb = (html.match(/imdb\.com\/title\/(tt\d+)/) || [])[1];
   return {
     s: slug, n: name || ld.name || slug, y: year,
+    t: tmdb ? Number(tmdb) : null, i: imdb || null,
     r: runtime || null, g: genres, rt: rating, d: directors.slice(0, 2),
     p: typeof ld.image === "string" ? ld.image : parsePosterFromFilmPage(html),
     sim: similar.map((f) => ({ s: f.slug, n: f.name, y: f.year })),

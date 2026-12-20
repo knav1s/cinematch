@@ -32,6 +32,9 @@ y vea qué películas tienen en común para elegir qué ver.
 - **🔥 Modo match**: cada persona desliza en su móvil (sí / no / vetar); cuando a todos os apetece la misma, salta el match.
 - **🎯 Compatibilidad de gustos** por parejas según vuestras notas, con la peli que más os une y la que más os divide.
 - **🍿 Historial** de lo que habéis visto juntos.
+- **📺 Dónde verla en España**: en cada tarjeta y en la ficha, plataformas de suscripción, gratis, alquiler
+  y compra (con precio). Elige vuestras plataformas (Netflix, Prime, HBO Max, Filmin, Movistar Plus+…) y
+  activa "Solo en vuestras plataformas" para ver únicamente lo que podéis poner ya. Datos de JustWatch.
 - **Fácil de empezar**: pon tu usuario en la portada y la sala se crea contigo dentro; la app te recuerda,
   te ofrece "Añadirme" al abrir un enlace, comparte por WhatsApp y se puede instalar en el móvil (PWA).
 - **Plan B por CSV**: si una watchlist es privada o Letterboxd bloquea la lectura, se puede subir el
@@ -44,6 +47,8 @@ y vea qué películas tienen en común para elegir qué ver.
   personas votando a la vez nunca se pisan. Las tablas se crean solas (`src/store.js`) y las salas sin
   cambios en 90 días se borran. Las salas antiguas de **KV** se migran solas a D1 la primera vez que se abren.
 - Las fichas de película se leen de Letterboxd bajo demanda y se guardan en la caché de Cloudflare (30 días).
+- Las plataformas se consultan en la API GraphQL pública de JustWatch (no oficial) cruzando por id de TMDB/IMDb
+  y se cachean 12 h en Cloudflare y en el navegador.
 - **Workers AI** (binding `AI`) para las ideas con IA. Si no está disponible, el resto funciona igual.
 - Letterboxd no tiene API pública abierta, así que el Worker lee las páginas públicas de la watchlist
   (`letterboxd.com/<usuario>/watchlist/page/N/`), hasta 40 páginas (~1.100 películas) por persona.

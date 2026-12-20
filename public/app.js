@@ -106,8 +106,9 @@ function posterUrl(f) {
 }
 
 // ---------- fichas de películas (duración, géneros, nota, similares) ----------
-const META_STORE = "filmMeta:v2";
+const META_STORE = "filmMeta:v3";
 localStorage.removeItem("filmMeta:v1");
+localStorage.removeItem("filmMeta:v2");
 const metaCache = new Map(); // k -> meta | null (null = no encontrada)
 try {
   for (const [k, v] of Object.entries(JSON.parse(localStorage.getItem(META_STORE) || "{}"))) metaCache.set(k, v);
@@ -194,8 +195,148 @@ function scheduleRender() {
   }, 250);
 }
 
-/** ¿Pasa los filtros de duración, género y nota? null = aún no lo sabemos. */
+// ---------- 📺 dónde ver (JustWatch, España) ----------
+const PLATFORMS = [
+  { id: "netflix", name: "Netflix", re: /^netflix/i },
+  { id: "prime", name: "Prime Video", re: /amazon prime video|^prime video/i },
+  { id: "hbo", name: "HBO Max", re: /^(hbo )?max\b|hbo max/i },
+  { id: "disney", name: "Disney+", re: /disney/i },
+  { id: "movistar", name: "Movistar Plus+", re: /movistar/i },
+  { id: "filmin", name: "Filmin", re: /filmin/i },
+  { id: "appletv", name: "Apple TV+", re: /apple tv(\+| plus)$/i },
+  { id: "skyshowtime", name: "SkyShowtime", re: /sky ?showtime/i },
+  { id: "mubi", name: "MUBI", re: /mubi/i },
+  { id: "atresplayer", name: "Atresplayer", re: /atresplayer/i },
+  { id: "rtve", name: "RTVE Play", re: /rtve/i },
+  { id: "flixole", name: "FlixOlé", re: /flixol/i },
+];
+const WHERE_STORE = "where:v1";
+const WHERE_TTL = 12 * 3600e3;
+const whereCache = new Map(); // k -> { found, url, offers }
+try {
+  const saved = JSON.parse(localStorage.getItem(WHERE_STORE) || "{}");
+  if (Date.now() - (saved.at || 0) < WHERE_TTL) for (const [k, v] of Object.entries(saved.data || {})) whereCache.set(k, v);
+} catch { /* caché corrupta */ }
+let saveWhereTimer;
+function persistWhere() {
+  clearTimeout(saveWhereTimer);
+  saveWhereTimer = setTimeout(() => {
+    try {
+      const prev = JSON.parse(localStorage.getItem(WHERE_STORE) || "{}");
+      const at = Date.now() - (prev.at || 0) < WHERE_TTL ? prev.at : Date.now();
+      localStorage.setItem(WHERE_STORE, JSON.stringify({ at, data: Object.fromEntries([...whereCache.entries()].slice(-1500)) }));
+    } catch { /* lleno */ }
+  }, 500);
+}
+
+const platformPrefs = () => {
+  try { return JSON.parse(localStorage.getItem("platforms") || "null") || { ids: [], free: true, only: true }; }
+  catch { return { ids: [], free: true, only: true }; }
+};
+const platformFilterOn = () => { const p = platformPrefs(); return p.only && p.ids.length > 0; };
+
+const whereInflight = new Set();
+const whereFailed = new Set();
+let whereQueue = [];
+let whereRunning = 0;
+const whereListeners = new Set();
+
+function whereItem(f) {
+  const m = metaCache.get(f.k);
+  return { k: f.k, t: m?.t || null, i: m?.i || null, n: m?.n || f.n, y: m?.y || f.y || null };
+}
+
+/** Pide dónde ver las películas que ya tienen ficha (necesitamos su id de TMDB). */
+function queueWhere(films) {
+  const ready = films.filter((f) => metaCache.get(f.k) && !whereCache.has(f.k) && !whereInflight.has(f.k) && !whereFailed.has(f.k));
+  for (const f of ready) { whereInflight.add(f.k); whereQueue.push({ ...whereItem(f), tries: 0 }); }
+  pumpWhere();
+}
+
+async function ensureWhere(films) {
+  await ensureMeta(films);
+  queueWhere(films);
+  const keys = films.filter((f) => metaCache.get(f.k)).map((f) => f.k);
+  return new Promise((resolve) => {
+    const check = () => { if (keys.every((k) => !whereInflight.has(k))) { whereListeners.delete(check); resolve(); } };
+    whereListeners.add(check);
+    check();
+  });
+}
+
+function pumpWhere() {
+  while (whereRunning < 2 && whereQueue.length) {
+    const batch = whereQueue.splice(0, 30);
+    whereRunning++;
+    const giveUp = (it) => { whereInflight.delete(it.k); whereFailed.add(it.k); };
+    api("/where", { method: "POST", body: { country: "ES", items: batch.map(({ tries, ...it }) => it) } })
+      .then(({ where, pending }) => {
+        for (const [k, v] of Object.entries(where)) { whereCache.set(k, v); whereInflight.delete(k); }
+        for (const it of batch.filter((x) => pending.includes(x.k))) { if (++it.tries < 3) whereQueue.push(it); else giveUp(it); }
+        for (const it of batch) if (!whereCache.has(it.k) && !pending.includes(it.k)) giveUp(it);
+      })
+      .catch(() => batch.forEach(giveUp))
+      .finally(() => {
+        whereRunning--;
+        persistWhere();
+        whereListeners.forEach((fn) => fn());
+        scheduleRender();
+        pumpWhere();
+      });
+  }
+}
+
+/** Plataformas (de las tuyas) donde está incluida. [] si en ninguna; null si aún no lo sabemos. */
+function onMyPlatforms(k) {
+  if (!whereCache.has(k)) return metaCache.get(k) === null || whereFailed.has(k) || failed.has(k) ? [] : null;
+  const prefs = platformPrefs();
+  const w = whereCache.get(k);
+  const offers = [...(w.offers?.FLATRATE || []), ...(prefs.free ? [...(w.offers?.FREE || []), ...(w.offers?.ADS || [])] : [])];
+  return offers.filter((o) => PLATFORMS.some((p) => prefs.ids.includes(p.id) && p.re.test(o.name)) ||
+    (prefs.free && (w.offers?.FREE || []).concat(w.offers?.ADS || []).includes(o)));
+}
+
+function providersHtml(k, max = 4) {
+  const w = whereCache.get(k);
+  if (!w || !w.found) return "";
+  const subs = [...(w.offers?.FLATRATE || []), ...(w.offers?.FREE || []), ...(w.offers?.ADS || [])];
+  if (!subs.length) return w.offers?.RENT?.length ? `<div class="providers muted small">💶 Alquiler desde ${esc(cheapest(w.offers.RENT) || "")}</div>` : "";
+  const mine = new Set((onMyPlatforms(k) || []).map((o) => o.name));
+  return `<div class="providers">${subs.slice(0, max).map((o) =>
+    `<img src="${esc(o.icon)}" alt="${esc(o.name)}" title="${esc(o.name)}" class="${mine.has(o.name) ? "mine" : ""}" loading="lazy">`).join("")}${subs.length > max ? `<span class="muted small">+${subs.length - max}</span>` : ""}</div>`;
+}
+
+function cheapest(list) {
+  const priced = list.map((o) => ({ o, v: parseFloat(String(o.price || "").replace(/[^\d,.]/g, "").replace(",", ".")) })).filter((x) => !isNaN(x.v));
+  priced.sort((a, b) => a.v - b.v);
+  return priced[0]?.o.price || null;
+}
+
+function whereSectionHtml(k) {
+  const w = whereCache.get(k);
+  if (!w) return `<p class="muted small">📺 Buscando dónde verla en España…</p>`;
+  if (!w.found || !Object.keys(w.offers || {}).length) return `<p class="muted small">📺 No está en ninguna plataforma en España ahora mismo.</p>`;
+  const KIND = { FLATRATE: "Suscripción", FREE: "Gratis", ADS: "Gratis con anuncios", RENT: "Alquiler", BUY: "Compra" };
+  const mine = new Set((onMyPlatforms(k) || []).map((o) => o.name));
+  return `<div class="where"><h4>📺 Dónde verla en España</h4>` +
+    Object.entries(KIND).filter(([kind]) => w.offers[kind]?.length).map(([kind, label]) => `
+      <div class="where-row"><span class="where-kind">${label}</span>
+        ${w.offers[kind].map((o) => `<a href="${esc(o.url || w.url || "#")}" target="_blank" rel="noopener" class="where-item ${mine.has(o.name) ? "mine" : ""}" title="${esc(o.name)}">
+          <img src="${esc(o.icon)}" alt="" loading="lazy"><span>${esc(o.name)}${o.price ? ` · ${esc(o.price)}` : ""}</span></a>`).join("")}
+      </div>`).join("") +
+    `<p class="muted small attribution">Datos de <a href="${esc(w.url || "https://www.justwatch.com/es")}" target="_blank" rel="noopener">JustWatch</a>${mine.size ? " · ✓ = en vuestras plataformas" : ""}</p></div>`;
+}
+
+/** ¿Pasa los filtros de duración, género, nota y plataformas? null = aún no lo sabemos. */
 function passesMetaFilters(k) {
+  const basic = passesBasicMeta(k);
+  if (basic === false || !platformFilterOn()) return basic;
+  const on = onMyPlatforms(k);
+  if (on === null) return null;
+  return on.length > 0 && basic;
+}
+
+function passesBasicMeta(k) {
   if (!state.maxRuntime && !state.minRuntime && !state.genre && !state.minRating) return true;
   if (!metaCache.has(k)) return failed.has(k) ? false : null;
   const m = metaCache.get(k);
@@ -383,7 +524,7 @@ function sortList(list) {
   return list.sort(sorters[state.sort]);
 }
 
-const needsMeta = () => state.maxRuntime || state.minRuntime || state.genre || state.minRating || state.sort === "rating" || state.sort === "short";
+const needsMeta = () => state.maxRuntime || state.minRuntime || state.genre || state.minRating || state.sort === "rating" || state.sort === "short" || platformFilterOn();
 
 // ---------- render ----------
 function render() {
@@ -536,6 +677,7 @@ function cardHtml(f, n, extraBody = "") {
       </div>
       <div class="title">${esc(f.n)} ${f.y ? `<small>${f.y}</small>` : ""}</div>
       ${factsHtml(f.k)}
+      ${providersHtml(f.k)}
       ${seenHtml(f)}
       ${extraBody}
       <div class="meta">
@@ -562,6 +704,8 @@ function renderFilms() {
   let base = sortList(baseList());
   if (needsMeta() && !ideasMode) queueMeta(base);
   else if (!ideasMode) queueMeta(base.slice(0, 120)); // para mostrar duración y nota en lo visible
+  // dónde ver: todas si filtramos por plataformas; si no, lo primero que se ve
+  if (!ideasMode) queueWhere(platformFilterOn() ? base : base.slice(0, 60));
   updateGenreOptions(base);
 
   let unknown = 0;
@@ -578,9 +722,11 @@ function renderFilms() {
     ? `<b>${allCommon}</b> películas en la watchlist de todos · <b>${total.length}</b> distintas en total` + (ideasMode ? "" : ` · mostrando <b>${list.length}</b>`)
     : `Mostrando <b>${list.length}</b> películas. Añade a más gente para ver coincidencias.`;
 
-  const busy = metaProgress.total > 0 && metaProgress.done < metaProgress.total;
+  const busy = (metaProgress.total > 0 && metaProgress.done < metaProgress.total) || whereInflight.size > 0;
   $("#meta-status").classList.toggle("hidden", !(unknown && busy) || ideasMode);
-  $("#meta-status").textContent = `Comprobando duración y géneros… ${metaProgress.done}/${metaProgress.total}`;
+  $("#meta-status").textContent = platformFilterOn()
+    ? `Comprobando duración, géneros y plataformas… (${list.length} encontradas)`
+    : `Comprobando duración y géneros… ${metaProgress.done}/${metaProgress.total}`;
 
   if (ideasMode) {
     $("#grid").innerHTML = "";
@@ -671,6 +817,7 @@ function renderForYou() {
   const inWl = recs.filter((r) => r.inWatchlist && pass(r)).slice(0, 18);
   const discover = recs.filter((r) => !r.inWatchlist && pass(r)).slice(0, 24);
   queueMeta([...inWl, ...discover]);
+  queueWhere([...inWl, ...discover]);
   state.forYou = [...inWl, ...discover].map((r) => ({ ...r, why: `Recomendada por ${r.fans.map((x) => memberName(x.id)).join(", ")}` }));
   // la línea "👁 quién la vio y su nota" ya explica por qué se recomienda
   const cards = (list) => list.map((r) => cardHtml(decorate(aggregate().find((f) => f.k === r.k) || { k: r.k, s: r.s, n: r.n, y: r.y, who: [] }), n)).join("");
@@ -748,6 +895,8 @@ async function similarIdeas() {
 
   status.textContent = "Comprobando duración y nota de las candidatas…";
   await ensureMeta(ranked);
+  if (platformFilterOn()) { status.textContent = "Mirando en qué plataformas están…"; await ensureWhere(ranked); }
+  else queueWhere(ranked);
   ranked = ranked.filter((c) => passesMetaFilters(c.k) === true).slice(0, 12);
 
   state.ideas = ranked.map((c) => {
@@ -780,6 +929,7 @@ async function aiIdeas() {
     const items = recs.map((r) => ({ k: filmKey(r.title, r.year), n: r.title, y: r.year, why: r.reason }));
     status.textContent = "Comprobando que existen en Letterboxd…";
     await ensureMeta(items);
+    if (platformFilterOn()) await ensureWhere(items); else queueWhere(items);
     // Solo las que existen de verdad (la IA a veces se inventa cosas) y pasan los filtros
     const ok = items.filter((i) => metaCache.get(i.k) && passesMetaFilters(i.k) === true && !(state.hideSeen && state.seenIdx.has(i.k)));
     state.ideas = ok.map((i) => ({ ...i, s: metaCache.get(i.k).s, n: metaCache.get(i.k).n || i.n }));
@@ -805,7 +955,9 @@ async function openFilm(k, kicker = "", again = false) {
   $("#fd-title").textContent = f.n + (f.y ? ` (${f.y})` : "");
   $("#fd-poster").src = posterUrl(f);
   $("#fd-similar").innerHTML = "";
+  $("#fd-title").dataset.k = k;
   const fill = () => {
+    $("#fd-where").innerHTML = metaCache.get(k) === null ? "" : whereSectionHtml(k);
     const m = metaCache.get(k);
     const bits = [];
     if (m?.d?.length) bits.push("Dirigida por " + m.d.join(", "));
@@ -846,6 +998,7 @@ async function openFilm(k, kicker = "", again = false) {
   fill();
   if (!d.open) d.showModal();
   if (!metaCache.has(k)) { await ensureMeta([f]); if (d.open) fill(); }
+  if (!whereCache.has(k)) { await ensureWhere([f]); if (d.open && $("#fd-title").dataset.k === k) fill(); }
 }
 
 // ---------- acciones ----------
@@ -1117,6 +1270,7 @@ function nextMatchCard() {
     return;
   }
   queueMeta([match.current, ...match.queue.slice(0, 5)]);
+  queueWhere([match.current, ...match.queue.slice(0, 5)]);
   renderMatchCard();
 }
 
@@ -1134,6 +1288,7 @@ function renderMatchCard() {
       <p class="muted small">${[m?.r && fmtRuntime(m.r), m?.rt && `★ ${m.rt.toFixed(1)}`, (m?.g || []).slice(0, 3).map(genreEs).join(", "), m?.d?.[0]].filter(Boolean).map(esc).join(" · ")}</p>
       ${f.who.length ? `<p class="small">👀 La quieren ver: ${esc(f.who.map(memberName).join(", "))} ${n > 1 ? `(${f.who.length}/${n})` : ""}</p>` : ""}
       ${others.length ? `<p class="small yes-already">★ Ya dijeron que sí: ${esc(others.join(", "))}</p>` : ""}
+      ${providersHtml(f.k, 6)}
       ${seenHtml(f)}
     </div>`;
 }
@@ -1200,6 +1355,35 @@ document.addEventListener("keydown", (e) => {
   card.addEventListener("pointerup", end);
   card.addEventListener("pointercancel", end);
 })();
+
+// ---------- selector de plataformas ----------
+function syncPlatformControls() {
+  const p = platformPrefs();
+  $("#only-platforms-label").classList.toggle("hidden", !p.ids.length);
+  $("#only-platforms").checked = p.only && p.ids.length > 0;
+  $("#platforms-btn").textContent = p.ids.length ? `📺 Plataformas (${p.ids.length})` : "📺 Plataformas";
+}
+$("#platforms-btn").addEventListener("click", () => {
+  const p = platformPrefs();
+  $("#platforms-list").innerHTML = PLATFORMS.map((x) =>
+    `<label class="platform"><input type="checkbox" value="${x.id}" ${p.ids.includes(x.id) ? "checked" : ""}> ${esc(x.name)}</label>`).join("");
+  $("#platforms-free").checked = p.free;
+  $("#platforms-dialog").showModal();
+});
+$("#platforms-close").addEventListener("click", () => $("#platforms-dialog").close());
+$("#platforms-save").addEventListener("click", () => {
+  const ids = [...document.querySelectorAll("#platforms-list input:checked")].map((i) => i.value);
+  localStorage.setItem("platforms", JSON.stringify({ ids, free: $("#platforms-free").checked, only: ids.length > 0 }));
+  $("#platforms-dialog").close();
+  syncPlatformControls();
+  if (state.room) render();
+  if (ids.length) toast("Mostrando solo lo que podéis ver en vuestras plataformas.");
+});
+$("#only-platforms").addEventListener("change", (e) => {
+  localStorage.setItem("platforms", JSON.stringify({ ...platformPrefs(), only: e.target.checked }));
+  if (state.room) renderFilms();
+});
+syncPlatformControls();
 
 window.addEventListener("popstate", route);
 document.addEventListener("click", (e) => {

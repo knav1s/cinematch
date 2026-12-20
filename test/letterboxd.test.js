@@ -81,6 +81,8 @@ test("parseFilmMeta lee una ficha real de Letterboxd", async () => {
   assert.deepEqual(m.g, ["Thriller", "Comedy", "Drama"]);
   assert.equal(m.rt, 4.51);
   assert.deepEqual(m.d, ["Bong Joon Ho"]);
+  assert.equal(m.t, 496243);
+  assert.equal(m.i, "tt6751668");
   assert.match(m.p, /^https:\/\/a\.ltrbxd\.com\//);
   assert.equal(m.sim.length, 6);
   assert.deepEqual(m.sim[0], { s: "no-other-choice-2025", n: "No Other Choice", y: 2025 });

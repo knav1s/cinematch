@@ -4,6 +4,7 @@ import {
 } from "./letterboxd.js";
 import { aiRecommend } from "./ai.js";
 import { Store } from "./store.js";
+import { fetchWhere } from "./where.js";
 
 const MAX_MEMBERS = 12;
 
@@ -70,7 +71,7 @@ function upsertMember(room, data) {
 }
 
 // ---------- caché de fichas de película (Cache API: gratis y sin límite de escrituras) ----------
-const FILM_CACHE_VERSION = "v1";
+const FILM_CACHE_VERSION = "v2"; // v2: incluye ids de TMDB e IMDb
 
 async function getFilmMeta(slug, budget) {
   if (!/^[a-z0-9-]{1,120}$/.test(slug)) return null;
@@ -149,6 +150,35 @@ async function handleApi(request, env, url) {
       }));
     }
     return json({ metas, pending });
+  }
+
+  // POST /api/where  { items: [{k, t, i, n, y}], country }  -> dónde ver cada película
+  if (parts[0] === "where" && method === "POST") {
+    const body = await readBody(request);
+    const country = /^[A-Z]{2}$/.test(body.country || "") ? body.country : "ES";
+    const items = (Array.isArray(body.items) ? body.items : []).slice(0, 40);
+    const cache = caches.default;
+    const where = {};
+    const pending = [];
+    let budget = 35;
+    for (let i = 0; i < items.length; i += 6) {
+      await Promise.all(items.slice(i, i + 6).map(async (it) => {
+        const k = String(it.k || "");
+        if (!k || !it.n) return;
+        const id = it.t ? `t${Number(it.t)}` : `n-${slugify(String(it.n))}-${Number(it.y) || ""}`;
+        const key = new Request(`https://where-cache.internal/v1/${country}/${id}`);
+        const hit = await cache.match(key);
+        if (hit) { where[k] = await hit.json(); return; }
+        if (budget-- <= 0) { pending.push(k); return; }
+        try {
+          const w = await fetchWhere({ title: String(it.n), year: Number(it.y) || null, tmdb: it.t || null, imdb: it.i || null }, country);
+          where[k] = w;
+          // la disponibilidad cambia: 12 h de caché
+          await cache.put(key, new Response(JSON.stringify(w), { headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=43200" } }));
+        } catch { pending.push(k); }
+      }));
+    }
+    return json({ where, pending });
   }
 
   // POST /api/rooms
