@@ -65,39 +65,86 @@
           <button data-mode="common" class="active">En común</button>
           <button data-mode="all">Todas</button>
           <button data-mode="votes">Votadas</button>
+          <button data-mode="ideas">💡 Ideas</button>
         </div>
         <label class="min-label">Mínimo <select id="min-select"></select></label>
+        <button id="random-btn" class="btn accent">🎲 Elegir al azar</button>
+      </div>
+      <div class="toolbar filters">
+        <label class="field">⏱ Tenemos
+          <select id="max-runtime">
+            <option value="0">todo el tiempo</option>
+            <option value="80">hasta 1h 20</option>
+            <option value="90">hasta 1h 30</option>
+            <option value="105">hasta 1h 45</option>
+            <option value="120">hasta 2h</option>
+            <option value="150">hasta 2h 30</option>
+            <option value="180">hasta 3h</option>
+          </select>
+        </label>
+        <label class="field">y que dure más de
+          <select id="min-runtime">
+            <option value="0">lo que sea</option>
+            <option value="60">1h</option>
+            <option value="90">1h 30</option>
+            <option value="120">2h</option>
+          </select>
+        </label>
+        <label class="field">Género <select id="genre"><option value="">Todos</option></select></label>
+        <label class="field">Nota mín.
+          <select id="min-rating">
+            <option value="0">cualquiera</option>
+            <option value="3">★ 3+</option>
+            <option value="3.5">★ 3.5+</option>
+            <option value="4">★ 4+</option>
+          </select>
+        </label>
         <input id="search" type="search" placeholder="Buscar…">
         <select id="sort">
           <option value="match">Más coincidencias</option>
           <option value="votes">Más votos</option>
+          <option value="rating">Mejor valoradas</option>
+          <option value="short">Más cortas</option>
           <option value="title">Título</option>
           <option value="new">Más recientes</option>
           <option value="old">Más antiguas</option>
         </select>
-        <label class="check"><input type="checkbox" id="hide-watched" checked> Ocultar vistas</label>
-        <button id="random-btn" class="btn accent">🎲 Elegir al azar</button>
+        <label class="check"><input type="checkbox" id="hide-watched" checked> Ocultar vistas y vetadas</label>
       </div>
       <p id="summary" class="summary"></p>
+      <p id="meta-status" class="meta-status hidden"></p>
+
+      <div id="ideas" class="ideas hidden">
+        <p class="muted">¿No tenéis nada en común? Aquí van ideas que pueden gustar a todos. Respetan los filtros de duración, género y nota.</p>
+        <div class="row">
+          <input id="mood" placeholder="¿Qué os apetece? (opcional, para la IA): algo de risa, terror coreano…" maxlength="200">
+        </div>
+        <div class="row">
+          <button id="similar-btn" class="btn primary">🔎 Parecidas a vuestras listas</button>
+          <button id="ai-btn" class="btn accent">✨ Pedir ideas a la IA</button>
+        </div>
+        <p id="ideas-status" class="muted small"></p>
+        <div id="ideas-grid" class="grid"></div>
+      </div>
+
       <div id="grid" class="grid"></div>
       <div id="empty" class="empty hidden"></div>
     </section>
   </main>
 
-  <dialog id="pick-dialog">
-    <div class="pick">
-      <img id="pick-poster" alt="" onerror="this.style.visibility='hidden'" onload="this.style.visibility=''">
-      <div>
-        <p class="muted small">La elegida es…</p>
-        <h2 id="pick-title"></h2>
-        <p id="pick-who" class="muted"></p>
-        <div class="row">
-          <a id="pick-link" class="btn ghost" target="_blank" rel="noopener">Ver ficha</a>
-          <button id="pick-again" class="btn">🎲 Otra</button>
-          <button id="pick-close" class="btn primary">Vale</button>
-        </div>
+  <dialog id="film-dialog">
+    <button class="close" id="film-close" aria-label="Cerrar">✕</button>
+    <div class="film-detail">
+      <img id="fd-poster" alt="" onerror="this.style.visibility='hidden'" onload="this.style.visibility=''">
+      <div class="fd-body">
+        <p id="fd-kicker" class="muted small"></p>
+        <h2 id="fd-title"></h2>
+        <p id="fd-meta" class="muted"></p>
+        <p id="fd-who"></p>
+        <div class="row" id="fd-actions"></div>
       </div>
     </div>
+    <div id="fd-similar"></div>
   </dialog>
 
   <div id="toast" class="toast"></div>

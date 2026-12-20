@@ -1,7 +1,8 @@
 import {
-  LetterboxdError, parseUsername, isShortLink, resolveShortLink, fetchUser, fetchPoster,
+  LetterboxdError, parseUsername, isShortLink, resolveShortLink, fetchUser, fetchFilmMeta,
   parseWatchlistCsv, filmKey, slugify, setBase,
 } from "./letterboxd.js";
+import { aiRecommend } from "./ai.js";
 
 const ROOM_TTL = 60 * 60 * 24 * 90; // las salas caducan a los 90 días sin cambios
 const MAX_MEMBERS = 12;
@@ -56,6 +57,48 @@ function upsertMember(room, data) {
   return member;
 }
 
+// ---------- caché de fichas de película (Cache API: gratis y sin límite de escrituras) ----------
+const FILM_CACHE_VERSION = "v1";
+
+async function getFilmMeta(slug, budget) {
+  if (!/^[a-z0-9-]{1,120}$/.test(slug)) return null;
+  const cache = caches.default;
+  const key = new Request(`https://film-cache.internal/${FILM_CACHE_VERSION}/${slug}`);
+  const hit = await cache.match(key);
+  if (hit) return hit.json();
+  if (budget.left <= 0) return undefined; // sin presupuesto: que el cliente lo pida otra vez
+  budget.left--;
+  const meta = await fetchFilmMeta(slug);
+  await cache.put(key, new Response(JSON.stringify(meta), {
+    headers: { "Content-Type": "application/json", "Cache-Control": `public, max-age=${meta ? 2592000 : 86400}` },
+  }));
+  return meta;
+}
+
+/**
+ * Encuentra la ficha de una película a partir de su slug o, si viene de un CSV,
+ * probando slugs probables a partir del título y el año.
+ * Devuelve la ficha, null si no existe, o undefined si se agotó el presupuesto.
+ */
+async function resolveFilm(it, budget) {
+  const candidates = [];
+  if (it.s && /^[a-z0-9-]+$/.test(it.s)) candidates.push(it.s);
+  else if (it.n) {
+    const base = slugify(String(it.n));
+    if (base) {
+      if (it.y) candidates.push(`${base}-${it.y}`);
+      candidates.push(base);
+    }
+  }
+  for (const c of candidates) {
+    const m = await getFilmMeta(c, budget);
+    if (m === undefined) return undefined;
+    if (!m) continue;
+    if (it.s || !it.y || !m.y || Math.abs(m.y - it.y) <= 1) return m;
+  }
+  return null;
+}
+
 async function readBody(request) {
   try { return await request.json(); } catch { return {}; }
 }
@@ -66,29 +109,33 @@ async function handleApi(request, env, url) {
 
   // GET /api/poster?slug=...&name=...&year=...
   if (parts[0] === "poster" && method === "GET") {
-    const candidates = [];
-    const slug = url.searchParams.get("slug");
-    const name = url.searchParams.get("name");
-    const year = url.searchParams.get("year");
-    if (slug && /^[a-z0-9-]+$/.test(slug)) candidates.push(slug);
-    if (name) {
-      const base = slugify(name);
-      if (base) candidates.push(base, ...(year ? [`${base}-${year}`] : []));
-    }
-    const cache = caches.default;
-    for (const c of [...new Set(candidates)].slice(0, 3)) {
-      // Caché del edge (gratis e ilimitada) en vez de KV, que tiene pocas escrituras/día.
-      const cacheKey = new Request(`https://poster-cache.internal/${c}`);
-      let poster;
-      const hit = await cache.match(cacheKey);
-      if (hit) poster = await hit.text();
-      else {
-        poster = (await fetchPoster(c)) || "";
-        await cache.put(cacheKey, new Response(poster, { headers: { "Cache-Control": "public, max-age=2592000" } }));
-      }
-      if (poster) return new Response(null, { status: 302, headers: { Location: poster, "Cache-Control": "public, max-age=604800" } });
-    }
+    const budget = { left: 3 };
+    const meta = await resolveFilm(
+      { s: url.searchParams.get("slug"), n: url.searchParams.get("name"), y: Number(url.searchParams.get("year")) || null },
+      budget,
+    );
+    if (meta && meta.p) return new Response(null, { status: 302, headers: { Location: meta.p, "Cache-Control": "public, max-age=604800" } });
     return new Response("Not found", { status: 404, headers: { "Cache-Control": "public, max-age=86400" } });
+  }
+
+  // POST /api/films  { items: [{k, s, n, y}] }  -> { metas: { k: meta | null }, pending: [k] }
+  if (parts[0] === "films" && method === "POST") {
+    const body = await readBody(request);
+    const items = (Array.isArray(body.items) ? body.items : []).slice(0, 60);
+    const budget = { left: 40 }; // límite de subpeticiones por invocación en el plan gratuito
+    const metas = {};
+    const pending = [];
+    for (let i = 0; i < items.length; i += 8) {
+      await Promise.all(items.slice(i, i + 8).map(async (it) => {
+        const k = String(it.k || "");
+        if (!k) return;
+        try {
+          const m = await resolveFilm(it, budget);
+          if (m === undefined) pending.push(k); else metas[k] = m;
+        } catch { pending.push(k); }
+      }));
+    }
+    return json({ metas, pending });
   }
 
   // POST /api/rooms
@@ -98,7 +145,7 @@ async function handleApi(request, env, url) {
     const name = String(body.name || "").trim().slice(0, 60) || "Noche de cine";
     let id;
     do id = randomId(); while (await env.ROOMS.get(`room:${id}`));
-    const room = { id, name, createdAt: Date.now(), members: [], votes: {}, watched: [] };
+    const room = { id, name, createdAt: Date.now(), members: [], votes: {}, vetoes: {}, watched: [] };
     await saveRoom(env, room);
     return json(room, 201);
   }
@@ -106,6 +153,8 @@ async function handleApi(request, env, url) {
   const room = await loadRoom(env, parts[1] || "");
   if (!room) return fail("Sala no encontrada (puede que haya caducado).", 404);
   room.watched ||= [];
+  room.vetoes ||= {};
+  room.extras ||= {};
   const sub = parts[2];
 
   // GET /api/rooms/:id
@@ -179,22 +228,66 @@ async function handleApi(request, env, url) {
     // DELETE /api/rooms/:id/members/:mid
     if (!parts[4] && method === "DELETE") {
       room.members = room.members.filter((m) => m.id !== mid);
-      for (const k of Object.keys(room.votes)) {
-        room.votes[k] = room.votes[k].filter((v) => v !== mid);
-        if (!room.votes[k].length) delete room.votes[k];
+      for (const map of [room.votes, room.vetoes]) {
+        for (const k of Object.keys(map)) {
+          map[k] = map[k].filter((v) => v !== mid);
+          if (!map[k].length) delete map[k];
+        }
       }
       await saveRoom(env, room);
       return json({ room });
     }
   }
 
-  // POST /api/rooms/:id/votes  { film, voter }  -> alterna el voto
-  if (sub === "votes" && method === "POST") {
+  // POST /api/rooms/:id/votes | /vetoes  { film, voter }  -> alterna el voto o el veto
+  if ((sub === "votes" || sub === "vetoes") && method === "POST") {
     const { film, voter } = await readBody(request);
     if (!film || !room.members.some((m) => m.id === voter)) return fail("Elige quién eres antes de votar.");
-    const list = new Set(room.votes[film] || []);
-    list.has(voter) ? list.delete(voter) : list.add(voter);
-    if (list.size) room.votes[film] = [...list]; else delete room.votes[film];
+    const map = sub === "votes" ? room.votes : room.vetoes;
+    const other = sub === "votes" ? room.vetoes : room.votes;
+    const list = new Set(map[film] || []);
+    if (list.has(voter)) list.delete(voter);
+    else {
+      list.add(voter);
+      // votar y vetar la misma peli a la vez no tiene sentido
+      if (other[film]) { other[film] = other[film].filter((v) => v !== voter); if (!other[film].length) delete other[film]; }
+    }
+    if (list.size) map[film] = [...list]; else delete map[film];
+    await saveRoom(env, room);
+    return json({ room });
+  }
+
+  // POST /api/rooms/:id/ai  { mood, minRuntime, maxRuntime, exclude: [titles] }
+  if (sub === "ai" && method === "POST") {
+    if (!env.AI) return fail("La IA no está activada en este despliegue (falta el binding AI de Workers AI).", 501);
+    const body = await readBody(request);
+    try {
+      const recs = await aiRecommend(env.AI, room, {
+        mood: String(body.mood || "").slice(0, 200),
+        minRuntime: Number(body.minRuntime) || 0,
+        maxRuntime: Number(body.maxRuntime) || 0,
+        exclude: Array.isArray(body.exclude) ? body.exclude.slice(0, 60).map(String) : [],
+      });
+      return json({ recs });
+    } catch (e) {
+      return fail(e.message, 503);
+    }
+  }
+
+  // POST /api/rooms/:id/extras  { film: {k, s, n, y} }  -> añade/quita una sugerida a la sala
+  if (sub === "extras" && method === "POST") {
+    const { film, by } = await readBody(request);
+    if (!film || !film.k || !film.n) return fail("Falta la película.");
+    room.extras ||= {};
+    if (room.extras[film.k]) delete room.extras[film.k];
+    else {
+      if (Object.keys(room.extras).length >= 60) return fail("Ya hay demasiadas sugerencias en la sala.");
+      room.extras[film.k] = {
+        k: String(film.k).slice(0, 160), s: film.s ? String(film.s).slice(0, 120) : null,
+        n: String(film.n).slice(0, 150), y: Number(film.y) || null,
+        by: room.members.some((m) => m.id === by) ? by : null, why: String(film.why || "").slice(0, 300),
+      };
+    }
     await saveRoom(env, room);
     return json({ room });
   }

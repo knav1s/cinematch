@@ -219,8 +219,51 @@ export async function fetchUser(username) {
   return { username, ...profile, films, truncated };
 }
 
-export async function fetchPoster(slug) {
+
+// ---------- Ficha de película: duración, géneros, nota, director y similares ----------
+
+function isoDurationToMinutes(iso) {
+  const m = /^PT(?:(\d+)H)?(?:(\d+)M)?/.exec(iso || "");
+  if (!m || (!m[1] && !m[2])) return null;
+  return Number(m[1] || 0) * 60 + Number(m[2] || 0);
+}
+
+export function parseFilmMeta(html, slug) {
+  let ld = {};
+  const ldm = html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/);
+  if (ldm) {
+    try { ld = JSON.parse(ldm[1].replace(/\/\*\s*<!\[CDATA\[\s*\*\/|\/\*\s*\]\]>\s*\*\//g, "").trim()); } catch { ld = {}; }
+  }
+  const og = html.match(/<meta property="og:title" content="([^"]*)"/);
+  const { name, year } = og ? splitNameYear(decodeEntities(og[1])) : { name: ld.name || slug, year: null };
+  let runtime = isoDurationToMinutes(ld.duration);
+  if (!runtime) {
+    const rm = html.match(/(\d+)&nbsp;mins?/);
+    if (rm) runtime = Number(rm[1]);
+  }
+  const rating = ld.aggregateRating && typeof ld.aggregateRating.ratingValue === "number" ? ld.aggregateRating.ratingValue : null;
+  const genres = Array.isArray(ld.genre) ? ld.genre : ld.genre ? [ld.genre] : [];
+  const directors = (Array.isArray(ld.director) ? ld.director : ld.director ? [ld.director] : []).map((d) => d && d.name).filter(Boolean);
+  let similar = [];
+  const si = html.indexOf('similar/">Similar Films');
+  if (si >= 0) {
+    const end = html.indexOf("</section>", si);
+    similar = parseWatchlistPage(html.slice(si, end > si ? end : si + 20000)).slice(0, 12);
+  }
+  return {
+    s: slug, n: name || ld.name || slug, y: year,
+    r: runtime || null, g: genres, rt: rating, d: directors.slice(0, 2),
+    p: typeof ld.image === "string" ? ld.image : parsePosterFromFilmPage(html),
+    sim: similar.map((f) => ({ s: f.slug, n: f.name, y: f.year })),
+  };
+}
+
+/** Descarga la ficha de una película. null si no existe. */
+export async function fetchFilmMeta(slug) {
   const res = await lbFetch(`/film/${slug}/`);
-  if (!res.ok) return null;
-  return parsePosterFromFilmPage(await res.text());
+  if (res.status === 404) return null;
+  if (!res.ok) throw new LetterboxdError(`HTTP ${res.status}`, 502);
+  // Letterboxd redirige slugs antiguos; nos quedamos con el definitivo.
+  const finalSlug = (res.url.match(/\/film\/([a-z0-9-]+)\//) || [])[1] || slug;
+  return parseFilmMeta(await res.text(), finalSlug);
 }

@@ -69,3 +69,19 @@ test("la última página real no cuenta como 'siguiente'", async () => {
   assert.equal(re.test('<div class="paginate-nextprev paginate-disabled"><span class="next">Older</span></div>'), false);
   assert.equal(re.test('<div class="paginate-nextprev"><a class="next" href="/dave/watchlist/page/2/">Older</a></div>'), true);
 });
+
+test("parseFilmMeta lee una ficha real de Letterboxd", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { parseFilmMeta } = await import("../src/letterboxd.js");
+  const html = readFileSync(new URL("./fixtures/film-parasite.html", import.meta.url), "utf8");
+  const m = parseFilmMeta(html, "parasite-2019");
+  assert.equal(m.n, "Parasite");
+  assert.equal(m.y, 2019);
+  assert.equal(m.r, 133);
+  assert.deepEqual(m.g, ["Thriller", "Comedy", "Drama"]);
+  assert.equal(m.rt, 4.51);
+  assert.deepEqual(m.d, ["Bong Joon Ho"]);
+  assert.match(m.p, /^https:\/\/a\.ltrbxd\.com\//);
+  assert.equal(m.sim.length, 6);
+  assert.deepEqual(m.sim[0], { s: "no-other-choice-2025", n: "No Other Choice", y: 2025 });
+});

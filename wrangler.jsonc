@@ -9,5 +9,7 @@
     "run_worker_first": ["/api/*"]
   },
   // Wrangler crea el namespace KV automáticamente en el primer deploy.
-  "kv_namespaces": [{ "binding": "ROOMS" }]
+  "kv_namespaces": [{ "binding": "ROOMS" }],
+  // Workers AI (cupo gratuito diario) para la función "✨ Ideas con IA".
+  "ai": { "binding": "AI" }
 }
