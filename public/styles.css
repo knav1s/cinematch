@@ -181,3 +181,4 @@ dialog .close { position: absolute; top: 10px; right: 10px; background: none; bo
 #film-dialog.is-match { border-color: var(--green); box-shadow: 0 0 0 3px rgba(47, 207, 111, .35), 0 0 60px rgba(47, 207, 111, .25); }
 #film-dialog.is-match #fd-kicker { color: var(--green); font-size: 16px; font-weight: 700; }
 #foryou .grid + .section { margin-top: 32px; }
+.join-banner.nudge { background: rgba(245, 165, 36, .08); border-color: rgba(245, 165, 36, .4); font-size: 13px; }

@@ -471,8 +471,20 @@ function renderJoinBanner() {
   const u = myUsername();
   const isMember = state.me || (u && room.members.some((m) => m.username === u));
   const b = $("#join-banner");
-  b.classList.toggle("hidden", !!isMember);
-  if (isMember) return;
+  b.classList.remove("nudge");
+  if (isMember) {
+    // ya estás: si solo tenemos tus vistas recientes (RSS), te sugerimos el historial completo
+    const me = memberById(state.me);
+    const partial = me && me.seenSource !== "zip" && me.seenSource !== "films" && localStorage.getItem("nudgeZip") !== "no";
+    b.classList.toggle("hidden", !partial);
+    if (partial) {
+      b.classList.add("nudge");
+      b.innerHTML = `📦 Letterboxd solo deja leer tus últimas vistas. Importa tu <b>export ZIP</b> (Settings → Data) para que "Para ti", la compatibilidad y el filtro de vistas sean completos.
+        <button class="btn small" id="open-zip">Importar</button> <button class="btn ghost small" id="hide-nudge">Ahora no</button>`;
+    }
+    return;
+  }
+  b.classList.remove("hidden");
   b.innerHTML = u
     ? `👋 ¿Eres <b>@${esc(u)}</b>? <button class="btn primary small" id="add-me">Añadirme</button>`
     : room.members.length
@@ -889,6 +901,8 @@ async function addMember(input) {
 $("#join-banner").addEventListener("click", (e) => {
   const btn = e.target.closest("#add-me");
   if (btn) withBusy(btn, () => addMember(myUsername()));
+  if (e.target.closest("#open-zip")) { $("details.csv").open = true; $("#csv-file").click(); }
+  if (e.target.closest("#hide-nudge")) { localStorage.setItem("nudgeZip", "no"); render(); }
 });
 
 $("#add-form").addEventListener("submit", async (e) => {
