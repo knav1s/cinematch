@@ -160,22 +160,25 @@ async function handleApi(request, env, url) {
     const cache = caches.default;
     const where = {};
     const pending = [];
-    let budget = 35;
+    // Plan gratuito: máx. 50 subpeticiones por invocación (cache.match/put y fetch cuentan todas).
+    let used = 0;
+    const take = (n) => (used + n <= 45 ? ((used += n), true) : false);
     for (let i = 0; i < items.length; i += 6) {
       await Promise.all(items.slice(i, i + 6).map(async (it) => {
         const k = String(it.k || "");
         if (!k || !it.n) return;
-        const id = it.t ? `t${Number(it.t)}` : `n-${slugify(String(it.n))}-${Number(it.y) || ""}`;
-        const key = new Request(`https://where-cache.internal/v1/${country}/${id}`);
-        const hit = await cache.match(key);
-        if (hit) { where[k] = await hit.json(); return; }
-        if (budget-- <= 0) { pending.push(k); return; }
         try {
+          const id = it.t ? `t${Number(it.t)}` : `n-${slugify(String(it.n))}-${Number(it.y) || ""}`;
+          const key = new Request(`https://where-cache.internal/v1/${country}/${id}`);
+          if (!take(1)) { pending.push(k); return; }
+          const hit = await cache.match(key);
+          if (hit) { where[k] = await hit.json(); return; }
+          if (!take(2)) { pending.push(k); return; }
           const w = await fetchWhere({ title: String(it.n), year: Number(it.y) || null, tmdb: it.t || null, imdb: it.i || null }, country);
           where[k] = w;
           // la disponibilidad cambia: 12 h de caché
           await cache.put(key, new Response(JSON.stringify(w), { headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=43200" } }));
-        } catch { pending.push(k); }
+        } catch { if (!(k in where)) pending.push(k); }
       }));
     }
     return json({ where, pending });

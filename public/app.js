@@ -265,14 +265,14 @@ async function ensureWhere(films) {
 }
 
 function pumpWhere() {
-  while (whereRunning < 2 && whereQueue.length) {
-    const batch = whereQueue.splice(0, 30);
+  while (whereRunning < 3 && whereQueue.length) {
+    const batch = whereQueue.splice(0, 15);
     whereRunning++;
     const giveUp = (it) => { whereInflight.delete(it.k); whereFailed.add(it.k); };
     api("/where", { method: "POST", body: { country: "ES", items: batch.map(({ tries, ...it }) => it) } })
       .then(({ where, pending }) => {
         for (const [k, v] of Object.entries(where)) { whereCache.set(k, v); whereInflight.delete(k); }
-        for (const it of batch.filter((x) => pending.includes(x.k))) { if (++it.tries < 3) whereQueue.push(it); else giveUp(it); }
+        for (const it of batch.filter((x) => pending.includes(x.k))) { if (++it.tries < 5) whereQueue.push(it); else giveUp(it); }
         for (const it of batch) if (!whereCache.has(it.k) && !pending.includes(it.k)) giveUp(it);
       })
       .catch(() => batch.forEach(giveUp))
