@@ -35,13 +35,12 @@ y vea qué películas tienen en común para elegir qué ver.
    ```
 3. Te dará una URL tipo `https://cinematch.<tu-subdominio>.workers.dev`. ¡Compártela!
 
-### Despliegue automático desde GitHub (opcional)
+### Despliegue automático desde GitHub (sin ordenador)
 
-El workflow `.github/workflows/deploy.yml` publica en cada push a `main`. Añade en
-*Settings → Secrets and variables → Actions* del repo:
+En Cloudflare: *Workers & Pages → Create → Import a repository*, conecta GitHub y elige este repo
+con el comando de despliegue `npx wrangler deploy`. Cada push a `main` se publica solo.
 
-- `CLOUDFLARE_API_TOKEN`: crea uno en Cloudflare → *My Profile → API Tokens* con la plantilla **Edit Cloudflare Workers**.
-- `CLOUDFLARE_ACCOUNT_ID`: aparece en el panel de Workers de Cloudflare.
+Versión publicada: https://cinematch.raulromangarces.workers.dev
 
 ## Desarrollo local
 
