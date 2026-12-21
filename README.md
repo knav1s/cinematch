@@ -47,7 +47,7 @@ vea qué películas tienen en común y haga *match* deslizando en el móvil. En 
 - **Cloudflare Workers** (plan gratuito) sirve la web estática (`public/`) y una pequeña API (`src/worker.js`).
 - **Cloudflare D1** (SQLite) guarda las salas: una fila por persona y otra por cada voto/veto, así que dos
   personas votando a la vez nunca se pisan. Las tablas se crean solas (`src/store.js`) y las salas sin
-  cambios en 90 días se borran. Las salas antiguas de **KV** se migran solas a D1 la primera vez que se abren.
+  cambios en 90 días se borran.
 - Las fichas de película se leen de Letterboxd bajo demanda y se guardan en la caché de Cloudflare (30 días).
 - Las plataformas se consultan en la API GraphQL pública de JustWatch (no oficial) cruzando por id de TMDB/IMDb
   y se cachean 12 h en Cloudflare y en el navegador.
@@ -66,7 +66,7 @@ vea qué películas tienen en común y haga *match* deslizando en el móvil. En 
    ```bash
    npm install
    npx wrangler login     # abre el navegador para autorizar
-   npm run deploy         # crea el KV automáticamente y publica
+   npm run deploy         # crea la base de datos D1 automáticamente y publica
    ```
 3. Te dará una URL tipo `https://watchmatch.<tu-subdominio>.workers.dev`. ¡Compártela!
 
