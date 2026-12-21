@@ -1,0 +1,8 @@
+# Las salas son privadas: solo entra quien tiene el enlace. Que no las indexen los buscadores.
+/r/*
+  X-Robots-Tag: noindex, nofollow
+  Referrer-Policy: same-origin
+
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin

@@ -16,7 +16,10 @@ const CHILD_TABLES = ["members", "marks", "extras", "watched"];
 
 let schemaReady = null; // una vez por instancia del Worker
 function ensureSchema(db) {
-  schemaReady ||= db.batch(SCHEMA.map((sql) => db.prepare(sql))).catch((e) => { schemaReady = null; throw e; });
+  schemaReady ||= db.batch(SCHEMA.map((sql) => db.prepare(sql)))
+    // v2: "rev" de cada persona, para no reenviar sus datos si no han cambiado
+    .then(() => db.prepare("ALTER TABLE members ADD COLUMN rev INTEGER NOT NULL DEFAULT 0").run().catch(() => {}))
+    .catch((e) => { schemaReady = null; throw e; });
   return schemaReady;
 }
 
@@ -47,13 +50,53 @@ export class Store {
     return !!(await this.db.prepare("SELECT 1 AS x FROM rooms WHERE id = ?").bind(id).first());
   }
 
+  async memberExists(roomId, memberId) {
+    if (!memberId) return false;
+    return !!(await this.db.prepare("SELECT 1 AS x FROM members WHERE room_id = ? AND id = ?").bind(roomId, String(memberId)).first());
+  }
+
+  /**
+   * La sala como texto JSON, sin parsear los datos de cada persona (poca CPU).
+   * have: Map id -> rev que el cliente ya tiene; esas personas van como {id, rev, same: 1}.
+   */
+  async roomJson(id, have = new Map()) {
+    if (!validId(id)) return null;
+    const q = (sql) => this.db.prepare(sql).bind(id);
+    const [roomRes, membersRes, marksRes, extrasRes, watchedRes] = await this.db.batch([
+      q("SELECT * FROM rooms WHERE id = ?"),
+      q("SELECT id, rev, data FROM members WHERE room_id = ? ORDER BY position"),
+      q("SELECT k, member_id, kind FROM marks WHERE room_id = ? ORDER BY at"),
+      q("SELECT k, data FROM extras WHERE room_id = ? ORDER BY at"),
+      q("SELECT k, data, at FROM watched WHERE room_id = ? ORDER BY at DESC"),
+    ]);
+    const r = roomRes.results[0];
+    if (!r) return (await this.migrateFromKv(id)) ? this.roomJson(id, have) : null;
+    const members = membersRes.results.map((m) => {
+      const head = `{"id":${JSON.stringify(m.id)},"rev":${Number(m.rev) || 0}`;
+      if (m.rev && have.get(m.id) === Number(m.rev)) return head + `,"same":1}`;
+      const body = String(m.data).trim();
+      return body.length > 2 ? head + "," + body.slice(1) : head + "}";
+    });
+    const votes = {}, vetoes = {}, extras = {}, watched = [], history = [];
+    for (const m of marksRes.results) ((m.kind === "vote" ? votes : vetoes)[m.k] ||= []).push(m.member_id);
+    for (const e of extrasRes.results) extras[e.k] = JSON.parse(e.data);
+    for (const w of watchedRes.results) {
+      watched.push(w.k);
+      const info = w.data ? JSON.parse(w.data) : null;
+      if (info && info.n) history.push({ k: w.k, ...info, at: w.at });
+    }
+    const rest = JSON.stringify({ votes, vetoes, extras, watched, history });
+    return `{"id":${JSON.stringify(r.id)},"name":${JSON.stringify(r.name)},"createdAt":${r.created_at},"updatedAt":${r.updated_at},` +
+      `"members":[${members.join(",")}],` + rest.slice(1);
+  }
+
   /** La sala completa, con la misma forma que usaba la versión con KV. */
   async getRoom(id) {
     if (!validId(id)) return null;
     const q = (sql) => this.db.prepare(sql).bind(id);
     const [roomRes, membersRes, marksRes, extrasRes, watchedRes] = await this.db.batch([
       q("SELECT * FROM rooms WHERE id = ?"),
-      q("SELECT id, data FROM members WHERE room_id = ? ORDER BY position"),
+      q("SELECT id, rev, data FROM members WHERE room_id = ? ORDER BY position"),
       q("SELECT k, member_id, kind FROM marks WHERE room_id = ? ORDER BY at"),
       q("SELECT k, data FROM extras WHERE room_id = ? ORDER BY at"),
       q("SELECT k, data, at FROM watched WHERE room_id = ? ORDER BY at DESC"),
@@ -62,7 +105,7 @@ export class Store {
     if (!r) return (await this.migrateFromKv(id)) ? this.getRoom(id) : null;
     const room = {
       id: r.id, name: r.name, createdAt: r.created_at, updatedAt: r.updated_at,
-      members: membersRes.results.map((m) => ({ id: m.id, ...JSON.parse(m.data) })),
+      members: membersRes.results.map((m) => ({ id: m.id, rev: Number(m.rev) || 0, ...JSON.parse(m.data) })),
       votes: {}, vetoes: {}, extras: {}, watched: [], history: [],
     };
     for (const m of marksRes.results) {
@@ -96,13 +139,14 @@ export class Store {
 
   /** Crea o actualiza una persona (sus películas, vistas, etc. van en un JSON). */
   async saveMember(roomId, member) {
-    const { id, ...data } = member;
+    const { id, rev, same, ...data } = member;
+    const now = Date.now();
     await this.db.batch([
       this.db.prepare(
-        `INSERT INTO members (room_id, id, position, data) VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT (room_id, id) DO UPDATE SET data = excluded.data`,
-      ).bind(roomId, id, Date.now(), JSON.stringify(data)),
-      this.touch(roomId),
+        `INSERT INTO members (room_id, id, position, data, rev) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (room_id, id) DO UPDATE SET data = excluded.data, rev = excluded.rev`,
+      ).bind(roomId, id, now, JSON.stringify(data), now),
+      this.touch(roomId, now),
     ]);
   }
 

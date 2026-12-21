@@ -15,6 +15,66 @@ const json = (data, status = 200, headers = {}) =>
   });
 
 const fail = (message, status = 400) => json({ error: message }, status);
+const rawJson = (text, status = 200) =>
+  new Response(text, { status, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" } });
+
+// ---------- mensajes en inglés (la app detecta el idioma y manda X-Lang: en) ----------
+const EN = [
+  [/^Sala no encontrada.*/, "Room not found (it may have expired)."],
+  [/^No reconozco ese usuario.*/, "That doesn't look like a Letterboxd username or link."],
+  [/^No existe el usuario "(.+)" en Letterboxd.*/, 'There is no Letterboxd user "$1" (or their watchlist is private).'],
+  [/^Letterboxd ha rechazado la petición \(HTTP (\d+)\).*/, "Letterboxd refused the request (HTTP $1). Try importing your Letterboxd export instead."],
+  [/^El archivo es demasiado grande.*/, "That file is too big."],
+  [/^No he encontrado películas.*/, "No films found in that file."],
+  [/^Indica un nombre.*/, "Please enter a name for this person."],
+  [/^Miembro no encontrado.*/, "Member not found."],
+  [/^Esta persona no tiene usuario.*/, "This person has no Letterboxd username: upload their export ZIP."],
+  [/^Este miembro se añadió por CSV.*/, "This member was added from a CSV: upload the file again."],
+  [/^Elige quién eres.*/, "Tell us who you are before voting."],
+  [/^La IA no está activada.*/, "AI is not enabled on this deployment."],
+  [/^La IA no ha devuelto.*/, "The AI returned no suggestions. The free daily quota may be used up; try \"Similar\" instead."],
+  [/^Falta la película.*/, "Missing film."],
+  [/^Ya hay demasiadas sugerencias.*/, "This room already has too many suggestions."],
+  [/^Máximo (\d+) personas por sala.*/, "Maximum $1 people per room."],
+  [/^El CSV no tiene columna.*/, "That CSV has no 'Name' column. Use watchlist.csv from your Letterboxd export."],
+  [/^Demasiadas peticiones.*/, "Too many requests. Wait a moment and try again."],
+  [/^Ruta no encontrada.*/, "Not found."],
+];
+function toEnglish(msg) {
+  for (const [re, en] of EN) if (re.test(msg)) return msg.replace(re, en);
+  return msg;
+}
+
+// ---------- límite de peticiones por IP (aproximado: por instancia del Worker) ----------
+const buckets = new Map();
+function limited(ip, kind, max, windowMs) {
+  const now = Date.now();
+  const key = kind + ":" + ip;
+  let b = buckets.get(key);
+  if (!b || now - b.t > windowMs) buckets.set(key, (b = { t: now, n: 0 }));
+  b.n++;
+  if (buckets.size > 5000) for (const [k, v] of buckets) if (now - v.t > 600000) buckets.delete(k);
+  return b.n > max;
+}
+const LIMITS = {
+  create: [8, 600000], // 8 salas cada 10 min
+  letterboxd: [25, 600000], // añadir/actualizar perfiles
+  ai: [10, 600000],
+  write: [120, 60000], // votos, vetos...
+};
+
+// ---------- caché de perfiles de Letterboxd (varias personas abren la sala a la vez) ----------
+async function cachedLetterboxd(kind, username, fetcher, maxAgeS = 600) {
+  const cache = caches.default;
+  const key = new Request(`https://lb-cache.internal/v1/${kind}/${encodeURIComponent(username)}`);
+  const hit = await cache.match(key);
+  if (hit) return hit.json();
+  const data = await fetcher(username);
+  await cache.put(key, new Response(JSON.stringify(data), {
+    headers: { "Content-Type": "application/json", "Cache-Control": `public, max-age=${maxAgeS}` },
+  })).catch(() => {});
+  return data;
+}
 
 function randomId(len = 6) {
   const alphabet = "abcdefghjkmnpqrstuvwxyz23456789";
@@ -120,6 +180,13 @@ async function readBody(request) {
 async function handleApi(request, env, url) {
   const parts = url.pathname.replace(/^\/api\/?/, "").split("/").filter(Boolean);
   const method = request.method;
+  const ip = request.headers.get("CF-Connecting-IP") || "local";
+  const kind = parts[0] !== "rooms" || method === "GET" ? null // fichas, plataformas y sondeo: baratos y con caché
+    : parts.length === 1 && method === "POST" ? "create"
+    : parts[2] === "members" && method === "POST" ? "letterboxd"
+    : parts[2] === "ai" ? "ai"
+    : "write";
+  if (kind && limited(ip, kind, ...LIMITS[kind])) return fail("Demasiadas peticiones. Espera un momento y vuelve a intentarlo.", 429);
 
   // GET /api/poster?slug=...&name=...&year=...
   if (parts[0] === "poster" && method === "GET") {
@@ -156,6 +223,7 @@ async function handleApi(request, env, url) {
   if (parts[0] === "where" && method === "POST") {
     const body = await readBody(request);
     const country = /^[A-Z]{2}$/.test(body.country || "") ? body.country : "ES";
+    const language = /^[a-z]{2}$/.test(body.language || "") ? body.language : "es";
     const items = (Array.isArray(body.items) ? body.items : []).slice(0, 40);
     const cache = caches.default;
     const where = {};
@@ -174,7 +242,7 @@ async function handleApi(request, env, url) {
           const hit = await cache.match(key);
           if (hit) { where[k] = await hit.json(); return; }
           if (!take(2)) { pending.push(k); return; }
-          const w = await fetchWhere({ title: String(it.n), year: Number(it.y) || null, tmdb: it.t || null, imdb: it.i || null }, country);
+          const w = await fetchWhere({ title: String(it.n), year: Number(it.y) || null, tmdb: it.t || null, imdb: it.i || null }, country, language);
           where[k] = w;
           // la disponibilidad cambia: 12 h de caché
           await cache.put(key, new Response(JSON.stringify(w), { headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=43200" } }));
@@ -193,13 +261,21 @@ async function handleApi(request, env, url) {
     const body = await readBody(request);
     const name = String(body.name || "").trim().slice(0, 60) || "Noche de cine";
     let id;
-    do id = randomId(); while (await store.exists(id));
+    do id = randomId(10); while (await store.exists(id)); // 31^10 combinaciones: imposible de adivinar
     await store.createRoom(id, name);
-    return json(await store.getRoom(id), 201);
+    return rawJson(await store.roomJson(id), 201);
   }
 
   const roomId = parts[1] || "";
   const sub = parts[2];
+  // ?have=id.rev,id.rev: personas cuyos datos ya tiene el cliente (no se reenvían)
+  const have = new Map(String(url.searchParams.get("have") || "").split(",").map((x) => x.split("."))
+    .filter(([id, rev]) => id && rev).map(([id, rev]) => [id, Number(rev)]));
+  const roomOut = async (extra = null) => {
+    const text = await store.roomJson(roomId, have);
+    if (!text) return fail("Sala no encontrada (puede que haya caducado).", 404);
+    return rawJson(extra ? `{"room":${text},${JSON.stringify(extra).slice(1)}` : `{"room":${text}}`);
+  };
 
   // GET /api/rooms/:id[?since=updatedAt]  -> {unchanged:true} si no ha cambiado (lee 1 sola fila)
   if (!sub && method === "GET") {
@@ -209,20 +285,49 @@ async function handleApi(request, env, url) {
       if (v === null) return fail("Sala no encontrada (puede que haya caducado).", 404);
       if (String(v) === since) return json({ unchanged: true, updatedAt: v });
     }
+    const text = await store.roomJson(roomId, have);
+    return text ? rawJson(text) : fail("Sala no encontrada (puede que haya caducado).", 404);
+  }
+
+  // votos, vetos, sugerencias y "la vemos": no hace falta cargar a las personas
+  if (["votes", "vetoes", "extras", "watched"].includes(sub) && method === "POST") {
+    if ((await store.version(roomId)) === null) return fail("Sala no encontrada (puede que haya caducado).", 404);
+    const body = await readBody(request);
+    if (sub === "votes" || sub === "vetoes") {
+      const { film, voter } = body;
+      if (!film || !(await store.memberExists(roomId, voter))) return fail("Elige quién eres antes de votar.");
+      await store.toggleMark(roomId, sub === "votes" ? "vote" : "veto", String(film).slice(0, 160), String(voter));
+    } else if (sub === "extras") {
+      const { film, by } = body;
+      if (!film || !film.k || !film.n) return fail("Falta la película.");
+      const ok = await store.toggleExtra(roomId, {
+        k: String(film.k).slice(0, 160), s: film.s ? String(film.s).slice(0, 120) : null,
+        n: String(film.n).slice(0, 150), y: Number(film.y) || null,
+        by: (await store.memberExists(roomId, by)) ? String(by) : null, why: String(film.why || "").slice(0, 300),
+      });
+      if (!ok) return fail("Ya hay demasiadas sugerencias en la sala.");
+    } else {
+      const { film, info } = body;
+      if (!film) return fail("Falta la película.");
+      const clean = info && info.n
+        ? { n: String(info.n).slice(0, 150), y: Number(info.y) || null, s: info.s ? String(info.s).slice(0, 120) : null }
+        : null;
+      await store.toggleWatched(roomId, String(film).slice(0, 160), clean);
+    }
+    return roomOut();
   }
 
   const room = await store.getRoom(roomId);
   if (!room) return fail("Sala no encontrada (puede que haya caducado).", 404);
-  const fresh = async () => store.getRoom(room.id);
-
-  if (!sub && method === "GET") return json(room);
+  // "member" en la respuesta no necesita las listas enteras (ya van en la sala)
+  const strip = ({ films, seen, ...m }) => ({ ...m, films: { length: films?.length || 0 }, seen: seen ? { length: seen.length } : null });
 
   // PATCH /api/rooms/:id  { name }
   if (!sub && method === "PATCH") {
     const body = await readBody(request);
     const name = String(body.name || "").trim().slice(0, 60);
     if (name) await store.renameRoom(room.id, name);
-    return json(await fresh());
+    return roomOut();
   }
 
   if (sub === "members") {
@@ -235,7 +340,7 @@ async function handleApi(request, env, url) {
       let username = parseUsername(input);
       if (!username && isShortLink(input)) username = await resolveShortLink(input);
       if (!username) return fail("No reconozco ese usuario o enlace de Letterboxd.");
-      const data = await fetchUser(username);
+      const data = await cachedLetterboxd("watchlist", username, fetchUser);
       const member = upsertMember(room, {
         username,
         name: data.displayName || username,
@@ -246,7 +351,7 @@ async function handleApi(request, env, url) {
         syncedAt: Date.now(),
       });
       await store.saveMember(room.id, member);
-      return json({ room: await fresh(), member });
+      return roomOut({ member: strip(member) });
     }
 
     // POST /api/rooms/:id/members/csv  { name, csv, username?, watched?, ratings? }
@@ -279,7 +384,7 @@ async function handleApi(request, env, url) {
         });
       }
       await store.saveMember(room.id, member);
-      return json({ room: await fresh(), member });
+      return roomOut({ member: strip(member) });
     }
 
     const member = room.members.find((m) => m.id === mid);
@@ -288,7 +393,7 @@ async function handleApi(request, env, url) {
     // POST /api/rooms/:id/members/:mid/seen  -> sincroniza vistas y notas desde Letterboxd
     if (parts[4] === "seen" && method === "POST") {
       if (!member.username) return fail("Esta persona no tiene usuario de Letterboxd: sube su export ZIP.");
-      const data = await fetchSeen(member.username);
+      const data = await cachedLetterboxd("seen", member.username, fetchSeen);
       const latest = normalizeSeen(data.films);
       // Si ya tenía el historial completo (ZIP o /films/), el RSS solo añade lo último.
       const complete = data.complete || (member.seenComplete && data.source === "rss");
@@ -299,34 +404,27 @@ async function handleApi(request, env, url) {
         seenAt: Date.now(),
       });
       await store.saveMember(room.id, member);
-      return json({ room: await fresh(), member, source: data.source, count: latest.length });
+      return roomOut({ member: strip(member), source: data.source, count: latest.length });
     }
 
     // POST /api/rooms/:id/members/:mid/refresh
     if (parts[4] === "refresh" && method === "POST") {
       if (member.source !== "letterboxd") return fail("Este miembro se añadió por CSV: vuelve a subir el archivo.");
-      const data = await fetchUser(member.username);
+      // botón ⟳: como mucho una lectura real cada 2 minutos por usuario
+      const data = await cachedLetterboxd("watchlist-refresh", member.username, fetchUser, 120);
       Object.assign(member, {
         name: data.displayName || member.username, avatar: data.avatar,
         truncated: data.truncated, films: normalizeFilms(data.films), syncedAt: Date.now(),
       });
       await store.saveMember(room.id, member);
-      return json({ room: await fresh(), member });
+      return roomOut({ member: strip(member) });
     }
 
     // DELETE /api/rooms/:id/members/:mid
     if (!parts[4] && method === "DELETE") {
       await store.deleteMember(room.id, mid);
-      return json({ room: await fresh() });
+      return roomOut();
     }
-  }
-
-  // POST /api/rooms/:id/votes | /vetoes  { film, voter }  -> alterna el voto o el veto
-  if ((sub === "votes" || sub === "vetoes") && method === "POST") {
-    const { film, voter } = await readBody(request);
-    if (!film || !room.members.some((m) => m.id === voter)) return fail("Elige quién eres antes de votar.");
-    await store.toggleMark(room.id, sub === "votes" ? "vote" : "veto", String(film).slice(0, 160), voter);
-    return json({ room: await fresh() });
   }
 
   // POST /api/rooms/:id/ai  { mood, minRuntime, maxRuntime, exclude: [titles] }
@@ -339,35 +437,12 @@ async function handleApi(request, env, url) {
         minRuntime: Number(body.minRuntime) || 0,
         maxRuntime: Number(body.maxRuntime) || 0,
         exclude: Array.isArray(body.exclude) ? body.exclude.slice(0, 60).map(String) : [],
+        lang: request.headers.get("X-Lang") === "en" ? "en" : "es",
       });
       return json({ recs });
     } catch (e) {
       return fail(e.message, 503);
     }
-  }
-
-  // POST /api/rooms/:id/extras  { film: {k, s, n, y, why}, by }  -> añade/quita una sugerida a la sala
-  if (sub === "extras" && method === "POST") {
-    const { film, by } = await readBody(request);
-    if (!film || !film.k || !film.n) return fail("Falta la película.");
-    const ok = await store.toggleExtra(room.id, {
-      k: String(film.k).slice(0, 160), s: film.s ? String(film.s).slice(0, 120) : null,
-      n: String(film.n).slice(0, 150), y: Number(film.y) || null,
-      by: room.members.some((m) => m.id === by) ? by : null, why: String(film.why || "").slice(0, 300),
-    });
-    if (!ok) return fail("Ya hay demasiadas sugerencias en la sala.");
-    return json({ room: await fresh() });
-  }
-
-  // POST /api/rooms/:id/watched  { film, info }  -> marca/desmarca "ya la vimos juntos" (y el historial)
-  if (sub === "watched" && method === "POST") {
-    const { film, info } = await readBody(request);
-    if (!film) return fail("Falta la película.");
-    const clean = info && info.n
-      ? { n: String(info.n).slice(0, 150), y: Number(info.y) || null, s: info.s ? String(info.s).slice(0, 120) : null }
-      : null;
-    await store.toggleWatched(room.id, String(film).slice(0, 160), clean);
-    return json({ room: await fresh() });
   }
 
   return fail("Ruta no encontrada", 404);
@@ -378,13 +453,18 @@ export default {
     const url = new URL(request.url);
     if (env.LETTERBOXD_BASE) setBase(env.LETTERBOXD_BASE);
     if (url.pathname.startsWith("/api/")) {
+      let res;
       try {
-        return await handleApi(request, env, url);
+        res = await handleApi(request, env, url);
       } catch (err) {
-        if (err instanceof LetterboxdError) return fail(err.message, err.status);
-        console.error(err);
-        return fail("Error interno: " + (err && err.message), 500);
+        if (err instanceof LetterboxdError) res = fail(err.message, err.status);
+        else { console.error(err); res = fail("Error interno: " + (err && err.message), 500); }
       }
+      if (res.status >= 400 && request.headers.get("X-Lang") === "en") {
+        const data = await res.clone().json().catch(() => null);
+        if (data && data.error) return json({ error: toEnglish(data.error) }, res.status);
+      }
+      return res;
     }
     return env.ASSETS.fetch(request);
   },

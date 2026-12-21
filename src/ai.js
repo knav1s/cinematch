@@ -15,7 +15,7 @@ function sample(arr, n) {
 
 const fmtFilm = (f) => (f.y ? `${f.n} (${f.y})` : f.n);
 
-export function buildPrompt(room, { mood, minRuntime, maxRuntime, exclude }) {
+export function buildPrompt(room, { mood, minRuntime, maxRuntime, exclude, lang = "es" }) {
   const lists = room.members
     .filter((m) => m.films.length)
     .map((m) => `- ${m.name}: ${sample(m.films, PER_MEMBER).map(fmtFilm).join("; ")}`)
@@ -57,7 +57,7 @@ export function buildPrompt(room, { mood, minRuntime, maxRuntime, exclude }) {
         (rules.length ? `Restricciones: ${rules.join("; ")}.\n` : "") +
         (avoid.length ? `No recomiendes estas, ya las han visto o descartado: ${avoid.join("; ")}.\n` : "") +
         `Devuelve un objeto JSON con la forma {"recs":[{"title":"...","year":1999,"reason":"..."}]}. ` +
-        `"reason" es una frase corta en español que explica por qué encaja con cada persona, mencionando sus nombres.`,
+        `"reason" es una frase corta en ${lang === "en" ? "INGLÉS (English)" : "español"} que explica por qué encaja con cada persona, mencionando sus nombres.`,
     },
   ];
 }

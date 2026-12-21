@@ -1,11 +1,12 @@
-# 🎬 CineMatch — watchlist compartida de Letterboxd
+# WatchMatch — ¿qué vemos esta noche?
 
-Aplicación web gratuita para que un grupo de amigos junte sus watchlists de Letterboxd
-y vea qué películas tienen en común para elegir qué ver.
+Aplicación web gratuita para que un grupo de amigos junte sus watchlists de Letterboxd,
+vea qué películas tienen en común y haga *match* deslizando en el móvil. En español e inglés.
 
 ## Funcionalidades
 
-- **Salas compartidas**: crea una sala y pasa el enlace (`/r/abc123`). Todos ven lo mismo; se actualiza sola cada 15 s.
+- **Salas privadas por enlace**: crea una sala y pasa el enlace (`/r/k3x9…`, 10 caracteres imposibles de adivinar,
+  fuera de los buscadores). Quien lo abre ve «Te han invitado a…» y entra con su usuario de Letterboxd en un toque.
 - **Añadir personas** con su usuario, `@usuario`, enlace de perfil (`letterboxd.com/usuario`) o enlace corto `boxd.it`.
 - **Watchlist compartida**: películas que están en la watchlist de todos, o de al menos N personas, con quién la tiene.
 - **Votos** (★) para decidir entre las coincidencias, y filtro "Votadas".
@@ -35,8 +36,9 @@ y vea qué películas tienen en común para elegir qué ver.
 - **📺 Dónde verla en España**: en cada tarjeta y en la ficha, plataformas de suscripción, gratis, alquiler
   y compra (con precio). Elige vuestras plataformas (Netflix, Prime, HBO Max, Filmin, Movistar Plus+…) y
   activa "Solo en vuestras plataformas" para ver únicamente lo que podéis poner ya. Datos de JustWatch.
-- **Fácil de empezar**: pon tu usuario en la portada y la sala se crea contigo dentro; la app te recuerda,
-  te ofrece "Añadirme" al abrir un enlace, comparte por WhatsApp y se puede instalar en el móvil (PWA).
+- **Pensada para el móvil**: barra fija con «Hacer match» y «Al azar» al alcance del pulgar, filtros y fichas en
+  hojas que suben desde abajo, animaciones suaves (respetan «reducir movimiento»). Se puede instalar (PWA).
+- **Español e inglés**: detecta el idioma del móvil y se puede cambiar abajo. «Dónde ver» funciona en varios países.
 - **Plan B por CSV**: si una watchlist es privada o Letterboxd bloquea la lectura, se puede subir el
   `watchlist.csv` de *Settings → Data → Export your data*.
 
@@ -50,6 +52,9 @@ y vea qué películas tienen en común para elegir qué ver.
 - Las plataformas se consultan en la API GraphQL pública de JustWatch (no oficial) cruzando por id de TMDB/IMDb
   y se cachean 12 h en Cloudflare y en el navegador.
 - **Workers AI** (binding `AI`) para las ideas con IA. Si no está disponible, el resto funciona igual.
+- **Aguanta picos de visitas**: el sondeo solo envía lo que ha cambiado (las listas de cada persona no se reenvían
+  si no han cambiado), las lecturas de Letterboxd se cachean por usuario (10 min), las fichas y pósters se piden
+  solo para lo que se ve en pantalla, y hay límites por IP para crear salas, añadir perfiles y la IA.
 - Letterboxd no tiene API pública abierta, así que el Worker lee las páginas públicas de la watchlist
   (`letterboxd.com/<usuario>/watchlist/page/N/`), hasta 40 páginas (~1.100 películas) por persona.
 - Las películas se cruzan por título normalizado + año, así que se mezclan bien perfiles leídos y CSV.
@@ -63,21 +68,21 @@ y vea qué películas tienen en común para elegir qué ver.
    npx wrangler login     # abre el navegador para autorizar
    npm run deploy         # crea el KV automáticamente y publica
    ```
-3. Te dará una URL tipo `https://cinematch.<tu-subdominio>.workers.dev`. ¡Compártela!
+3. Te dará una URL tipo `https://watchmatch.<tu-subdominio>.workers.dev`. ¡Compártela!
 
 ### Despliegue automático desde GitHub (sin ordenador)
 
 En Cloudflare: *Workers & Pages → Create → Import a repository*, conecta GitHub y elige este repo
 con el comando de despliegue `npx wrangler deploy`. Cada push a `main` se publica solo.
 
-Versión publicada: https://cinematch.raulromangarces.workers.dev
+Versión publicada: https://watchmatch.raulromangarces.workers.dev
 
 ## Desarrollo local
 
 ```bash
 npm install
 npm run dev        # http://localhost:8787 (lee Letterboxd de verdad desde tu IP)
-npm test           # pruebas del parser
+npm test           # pruebas (parser, IA, plataformas y textos ES/EN)
 ```
 
 Para probar sin conexión a Letterboxd hay un servidor falso:

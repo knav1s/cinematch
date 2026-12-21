@@ -2,196 +2,240 @@
 <html lang="es">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>CineMatch · watchlist compartida</title>
-  <meta name="description" content="Junta las watchlists de Letterboxd de tu grupo y descubrid qué películas tenéis en común.">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>WatchMatch · ¿Qué vemos esta noche?</title>
+  <meta name="description" content="Juntad vuestras watchlists de Letterboxd, ved qué películas tenéis en común y haced match en segundos. / Combine your group's Letterboxd watchlists and find a film you all want to watch.">
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
-  <meta property="og:title" content="CineMatch · ¿Qué vemos esta noche?">
-  <meta property="og:description" content="Juntad vuestras watchlists de Letterboxd, ved qué películas tenéis en común y elegid en segundos.">
+  <meta property="og:title" content="WatchMatch · ¿Qué vemos esta noche?">
+  <meta property="og:description" content="Juntad vuestras watchlists de Letterboxd, deslizad y haced match con una peli que os apetezca a todos.">
   <meta property="og:image" content="https://cinematch.raulromangarces.workers.dev/og.jpg">
   <meta property="og:type" content="website">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="theme-color" content="#14181c">
+  <meta name="theme-color" content="#131217">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="apple-touch-icon" href="/icon-192.png">
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
   <header class="topbar">
-    <a href="/" class="brand"><span class="dots"><i></i><i></i><i></i></span>CineMatch</a>
-    <div id="room-header" class="room-header hidden">
-      <h1 id="room-name" title="Haz clic para renombrar"></h1>
-      <button id="share-btn" class="btn ghost small">🔗 Copiar enlace</button>
-      <a id="wa-btn" class="btn ghost small" target="_blank" rel="noopener">💬 WhatsApp</a>
+    <a href="/" class="brand" aria-label="WatchMatch">
+      <svg class="logo" viewBox="0 0 40 28" aria-hidden="true"><circle cx="14" cy="14" r="11" fill="#ff5a6e"/><circle cx="26" cy="14" r="11" fill="#7c6cff" fill-opacity=".9"/><path d="M20 4.78A11 11 0 0 1 20 23.22A11 11 0 0 1 20 4.78z" fill="#fff"/></svg>
+      <span class="brand-name">WatchMatch</span>
+    </a>
+    <button id="room-name" class="room-name hidden" data-i18n-title="room.rename"></button>
+    <div class="top-actions">
+      <button id="invite-btn" class="btn primary small hidden"><span aria-hidden="true">🔗</span> <span data-i18n="room.invite"></span></button>
     </div>
   </header>
 
   <!-- Portada -->
   <main id="home" class="home hidden">
     <section class="hero">
-      <h2>¿Qué vemos esta noche?</h2>
-      <p>Crea una sala, comparte el enlace y que cada persona añada su perfil de Letterboxd.
-        Veréis al instante las películas que tenéis en común en vuestras watchlists.</p>
-      <form id="create-form" class="stack create">
-        <input id="create-user" placeholder="Tu usuario de Letterboxd (ej. dave)" autocomplete="username" autocapitalize="off">
-        <div class="row">
-          <input id="create-name" placeholder="Nombre de la sala (ej. Viernes de peli)" maxlength="60">
-          <button class="btn primary">Crear sala</button>
-        </div>
+      <h1 data-i18n="home.title"></h1>
+      <p class="lead" data-i18n="home.lead"></p>
+      <ol class="steps">
+        <li><b>1</b><span data-i18n="home.step1"></span></li>
+        <li><b>2</b><span data-i18n="home.step2"></span></li>
+        <li><b>3</b><span data-i18n="home.step3"></span></li>
+      </ol>
+      <form id="create-form" class="stack">
+        <input id="create-user" data-i18n-ph="home.userPh" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go">
+        <input id="create-name" data-i18n-ph="home.namePh" maxlength="60">
+        <button class="btn primary big" data-i18n="home.create"></button>
       </form>
-      <form id="join-form" class="row">
-        <input id="join-code" placeholder="…o pega un código / enlace de sala" required>
-        <button class="btn">Entrar</button>
-      </form>
+      <p class="muted small" data-i18n="home.noAccount"></p>
       <div id="recent" class="recent"></div>
     </section>
   </main>
 
   <!-- Sala -->
   <main id="room" class="room hidden">
-    <aside class="panel members">
-      <h3>Personas <span id="member-count" class="muted"></span></h3>
-      <div id="join-banner" class="join-banner hidden"></div>
-      <form id="add-form" class="stack">
-        <input id="add-input" placeholder="usuario o enlace de Letterboxd" autocomplete="off" required>
-        <button class="btn primary" id="add-btn">Añadir</button>
-      </form>
-      <details class="csv">
-        <summary>📦 Importar tu export de Letterboxd (más completo)</summary>
-        <p class="muted small">En Letterboxd: <b>Settings → Data → Export your data</b>. Sube el <b>ZIP tal cual</b>: trae tu watchlist, todo lo que has visto y tus notas. También vale solo <code>watchlist.csv</code>.</p>
-        <form id="csv-form" class="stack">
-          <input id="csv-file" type="file" accept=".zip,.csv,application/zip,text/csv" required>
-          <input id="csv-name" placeholder="Tu nombre (si subes solo el CSV)" maxlength="40">
-          <button class="btn">Importar</button>
-        </form>
-      </details>
-      <ul id="member-list" class="member-list"></ul>
-      <label class="whoami">¿Quién eres? <small class="muted">(para votar)</small>
-        <select id="whoami"></select>
-      </label>
-      <div id="affinity" class="affinity"></div>
-      <div id="history" class="affinity"></div>
-    </aside>
+    <button id="people-btn" class="people-strip">
+      <span id="people-avatars" class="people-avatars"></span>
+      <span id="people-label" class="people-label"></span>
+      <span class="chev" aria-hidden="true">›</span>
+    </button>
 
-    <section class="panel films">
-      <div class="toolbar">
-        <div class="seg" id="mode-seg">
-          <button data-mode="common" class="active">En común</button>
-          <button data-mode="all">Todas</button>
-          <button data-mode="votes">Votadas</button>
-          <button data-mode="foryou">🎁 Para ti</button>
-          <button data-mode="ideas">💡 Ideas</button>
-        </div>
-        <label class="min-label">Mínimo <select id="min-select"></select></label>
-        <button id="match-btn" class="btn primary">🔥 Modo match</button>
-        <button id="random-btn" class="btn accent">🎲 Al azar</button>
+    <nav class="tabs" id="mode-seg">
+      <button data-mode="common" class="active" data-i18n="tab.common"></button>
+      <button data-mode="all" data-i18n="tab.all"></button>
+      <button data-mode="votes" data-i18n="tab.votes"></button>
+      <button data-mode="foryou" data-i18n="tab.foryou"></button>
+      <button data-mode="ideas" data-i18n="tab.ideas"></button>
+    </nav>
+
+    <div class="searchbar">
+      <input id="search" type="search" data-i18n-ph="filters.search" enterkeyhint="search">
+      <button id="filters-btn" class="btn"><span aria-hidden="true">⚙</span> <span data-i18n="filters.button"></span><span id="filters-count" class="count hidden"></span></button>
+    </div>
+
+    <p id="summary" class="summary"></p>
+    <p id="meta-status" class="meta-status hidden"></p>
+
+    <div id="ideas" class="ideas hidden">
+      <p class="muted" data-i18n="ideas.intro"></p>
+      <input id="mood" data-i18n-ph="ideas.moodPh" maxlength="200">
+      <div class="row">
+        <button id="similar-btn" class="btn primary" data-i18n="ideas.similar"></button>
+        <button id="ai-btn" class="btn accent" data-i18n="ideas.ai"></button>
       </div>
-      <div class="toolbar filters">
-        <label class="field">⏱ Tenemos
-          <select id="max-runtime">
-            <option value="0">todo el tiempo</option>
-            <option value="80">hasta 1h 20</option>
-            <option value="90">hasta 1h 30</option>
-            <option value="105">hasta 1h 45</option>
-            <option value="120">hasta 2h</option>
-            <option value="150">hasta 2h 30</option>
-            <option value="180">hasta 3h</option>
-          </select>
-        </label>
-        <label class="field">y que dure más de
-          <select id="min-runtime">
-            <option value="0">lo que sea</option>
-            <option value="60">1h</option>
-            <option value="90">1h 30</option>
-            <option value="120">2h</option>
-          </select>
-        </label>
-        <label class="field">Género <select id="genre"><option value="">Todos</option></select></label>
-        <label class="field">Nota mín.
-          <select id="min-rating">
-            <option value="0">cualquiera</option>
-            <option value="3">★ 3+</option>
-            <option value="3.5">★ 3.5+</option>
-            <option value="4">★ 4+</option>
-          </select>
-        </label>
-        <input id="search" type="search" placeholder="Buscar…">
-        <select id="sort">
-          <option value="match">Más coincidencias</option>
-          <option value="votes">Más votos</option>
-          <option value="rating">Mejor valoradas</option>
-          <option value="short">Más cortas</option>
-          <option value="title">Título</option>
-          <option value="new">Más recientes</option>
-          <option value="old">Más antiguas</option>
-        </select>
-        <button type="button" id="platforms-btn" class="btn small">📺 Plataformas</button>
-        <label class="check hidden" id="only-platforms-label"><input type="checkbox" id="only-platforms"> Solo en vuestras plataformas</label>
-        <label class="check"><input type="checkbox" id="hide-seen" checked> Ocultar las que alguien ya vio</label>
-        <label class="check"><input type="checkbox" id="hide-watched" checked> Ocultar vetadas</label>
-      </div>
-      <p id="summary" class="summary"></p>
-      <p id="meta-status" class="meta-status hidden"></p>
+      <p id="ideas-status" class="muted small"></p>
+      <div id="ideas-grid" class="grid"></div>
+    </div>
 
-      <div id="ideas" class="ideas hidden">
-        <p class="muted">¿No tenéis nada en común? Aquí van ideas que pueden gustar a todos. Respetan los filtros de duración, género y nota.</p>
-        <div class="row">
-          <input id="mood" placeholder="¿Qué os apetece? (opcional, para la IA): algo de risa, terror coreano…" maxlength="200">
-        </div>
-        <div class="row">
-          <button id="similar-btn" class="btn primary">🔎 Parecidas a vuestras listas</button>
-          <button id="ai-btn" class="btn accent">✨ Pedir ideas a la IA</button>
-        </div>
-        <p id="ideas-status" class="muted small"></p>
-        <div id="ideas-grid" class="grid"></div>
-      </div>
+    <div id="foryou" class="ideas plain hidden"></div>
 
-      <div id="foryou" class="ideas hidden"></div>
+    <div id="grid" class="grid"></div>
+    <p id="grid-more" class="muted center small"></p>
+    <div id="empty" class="empty hidden"></div>
 
-      <div id="grid" class="grid"></div>
-      <div id="empty" class="empty hidden"></div>
-    </section>
+    <div class="actionbar">
+      <button id="match-btn" class="btn primary big"><span aria-hidden="true">🔥</span> <span data-i18n="action.match"></span></button>
+      <button id="random-btn" class="btn big" data-i18n-title="action.randomTitle"><span aria-hidden="true">🎲</span> <span data-i18n="action.random"></span></button>
+    </div>
   </main>
 
-  <dialog id="film-dialog">
-    <button class="close" id="film-close" aria-label="Cerrar">✕</button>
+  <!-- Bienvenida al abrir un enlace -->
+  <dialog id="welcome-dialog" class="sheet">
+    <div class="sheet-grip" aria-hidden="true"></div>
+    <p class="kicker" data-i18n="welcome.kicker"></p>
+    <h2 id="welcome-title"></h2>
+    <p id="welcome-who" class="muted"></p>
+    <div id="welcome-quick"></div>
+    <form id="welcome-form" class="stack">
+      <input id="welcome-user" data-i18n-ph="welcome.userPh" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go">
+      <button class="btn primary big" id="welcome-go" data-i18n="welcome.join"></button>
+    </form>
+    <div id="welcome-pick"></div>
+    <div class="row center-row">
+      <button id="welcome-zip" class="btn ghost small" data-i18n="welcome.noUser"></button>
+      <button id="welcome-skip" class="btn ghost small" data-i18n="welcome.skip"></button>
+    </div>
+  </dialog>
+
+  <!-- Personas de la sala -->
+  <dialog id="people-dialog" class="sheet">
+    <div class="sheet-grip" aria-hidden="true"></div>
+    <button class="close" data-close aria-label="Cerrar">✕</button>
+    <h3 data-i18n="people.title"></h3>
+    <ul id="member-list" class="member-list"></ul>
+    <div id="zip-nudge" class="nudge hidden"></div>
+    <form id="add-form" class="row">
+      <input id="add-input" data-i18n-ph="people.addPh" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+      <button class="btn" id="add-btn" data-i18n="people.add"></button>
+    </form>
+    <details class="csv" id="csv-details">
+      <summary data-i18n="people.zipTitle"></summary>
+      <p class="muted small" data-i18n-html="people.zipHelp"></p>
+      <form id="csv-form" class="stack">
+        <input id="csv-file" type="file" accept=".zip,.csv,application/zip,text/csv" required>
+        <input id="csv-name" data-i18n-ph="people.csvNamePh" maxlength="40">
+        <button class="btn" data-i18n="people.import"></button>
+      </form>
+    </details>
+    <div id="affinity" class="affinity"></div>
+    <div id="history" class="affinity"></div>
+  </dialog>
+
+  <!-- Filtros -->
+  <dialog id="filters-dialog" class="sheet">
+    <div class="sheet-grip" aria-hidden="true"></div>
+    <button class="close" data-close aria-label="Cerrar">✕</button>
+    <h3 data-i18n="filters.title"></h3>
+    <label class="field" id="min-field"><span data-i18n="filters.min"></span><select id="min-select"></select></label>
+    <label class="field"><span data-i18n="filters.runtime"></span>
+      <select id="runtime">
+        <option value="0-0" data-i18n="rt.any"></option>
+        <option value="0-90" data-i18n="rt.lt90"></option>
+        <option value="0-105" data-i18n="rt.lt105"></option>
+        <option value="0-120" data-i18n="rt.lt120"></option>
+        <option value="0-150" data-i18n="rt.lt150"></option>
+        <option value="90-120" data-i18n="rt.90to120"></option>
+        <option value="120-0" data-i18n="rt.gt120"></option>
+      </select>
+    </label>
+    <label class="field"><span data-i18n="filters.genre"></span><select id="genre"></select></label>
+    <label class="field"><span data-i18n="filters.rating"></span>
+      <select id="min-rating">
+        <option value="0" data-i18n="filters.anyRating"></option>
+        <option value="3">★ 3+</option>
+        <option value="3.5">★ 3.5+</option>
+        <option value="4">★ 4+</option>
+      </select>
+    </label>
+    <label class="field"><span data-i18n="filters.sort"></span>
+      <select id="sort">
+        <option value="match" data-i18n="sort.match"></option>
+        <option value="votes" data-i18n="sort.votes"></option>
+        <option value="rating" data-i18n="sort.rating"></option>
+        <option value="short" data-i18n="sort.short"></option>
+        <option value="new" data-i18n="sort.new"></option>
+        <option value="old" data-i18n="sort.old"></option>
+        <option value="title" data-i18n="sort.title"></option>
+      </select>
+    </label>
+    <div class="field">
+      <span data-i18n="filters.where"></span>
+      <button type="button" id="platforms-btn" class="btn"></button>
+    </div>
+    <label class="switch" id="only-platforms-label"><input type="checkbox" id="only-platforms"><span data-i18n="filters.onlyPlatforms"></span></label>
+    <label class="switch"><input type="checkbox" id="hide-seen" checked><span data-i18n="filters.hideSeen"></span></label>
+    <label class="switch"><input type="checkbox" id="show-vetoed"><span data-i18n="filters.showVetoed"></span></label>
+    <div class="row sheet-foot">
+      <button type="button" id="filters-reset" class="btn ghost" data-i18n="filters.reset"></button>
+      <button type="button" id="filters-apply" class="btn primary"></button>
+    </div>
+  </dialog>
+
+  <!-- Ficha de película -->
+  <dialog id="film-dialog" class="sheet">
+    <div class="sheet-grip" aria-hidden="true"></div>
+    <button class="close" data-close aria-label="Cerrar">✕</button>
     <div class="film-detail">
       <img id="fd-poster" alt="" onerror="this.style.visibility='hidden'" onload="this.style.visibility=''">
       <div class="fd-body">
-        <p id="fd-kicker" class="muted small"></p>
+        <p id="fd-kicker" class="kicker"></p>
         <h2 id="fd-title"></h2>
         <p id="fd-meta" class="muted"></p>
         <p id="fd-who"></p>
-        <div class="row" id="fd-actions"></div>
       </div>
     </div>
+    <div class="fd-actions" id="fd-actions"></div>
     <div id="fd-where"></div>
     <div id="fd-similar"></div>
   </dialog>
 
+  <!-- Modo match -->
   <dialog id="match-dialog" class="match-dialog">
-    <button class="close" id="match-close" aria-label="Cerrar">✕</button>
+    <button class="close" data-close aria-label="Cerrar">✕</button>
     <p class="muted small center" id="match-progress"></p>
-    <div id="match-card" class="match-card"></div>
+    <div class="match-stage"><div id="match-card" class="match-card"></div></div>
     <div class="match-actions">
-      <button class="round no" id="match-no" title="No me apetece (←)">✕</button>
-      <button class="round veto" id="match-veto" title="Vetar: que no salga más">👎</button>
-      <button class="round yes" id="match-yes" title="¡Me apetece! (→)">★</button>
+      <button class="round no" id="match-no" data-i18n-title="match.no">✕</button>
+      <button class="round veto" id="match-veto" data-i18n-title="match.veto">👎</button>
+      <button class="round yes" id="match-yes" data-i18n-title="match.yes">★</button>
     </div>
-    <p class="muted small center">Desliza o usa las flechas ← →. Cuando a todos os apetezca la misma: 🎉 match.</p>
+    <p class="muted small center" data-i18n="match.help"></p>
   </dialog>
 
-  <dialog id="platforms-dialog">
-    <button class="close" id="platforms-close" aria-label="Cerrar">✕</button>
-    <h3>📺 ¿Qué plataformas tenéis?</h3>
-    <p class="muted small">Marca las que tenéis (entre todos los que vais a verla). Las películas mostrarán dónde están y podréis filtrar solo las que podéis ver ya. Se guarda en este dispositivo.</p>
+  <!-- Plataformas -->
+  <dialog id="platforms-dialog" class="sheet">
+    <div class="sheet-grip" aria-hidden="true"></div>
+    <button class="close" data-close aria-label="Cerrar">✕</button>
+    <h3 data-i18n="platforms.title"></h3>
+    <p class="muted small" data-i18n="platforms.help"></p>
+    <label class="field"><span data-i18n="platforms.country"></span><select id="country"></select></label>
     <div id="platforms-list" class="platforms-list"></div>
-    <label class="check"><input type="checkbox" id="platforms-free"> Incluir las gratis (RTVE Play, Pluto TV…)</label>
-    <div class="row" style="margin-top:14px"><button class="btn primary" id="platforms-save">Guardar</button></div>
+    <label class="switch"><input type="checkbox" id="platforms-free"><span data-i18n="platforms.free"></span></label>
+    <div class="row sheet-foot"><button class="btn primary" id="platforms-save" data-i18n="platforms.save"></button></div>
   </dialog>
 
-  <div id="toast" class="toast"></div>
-  <footer class="foot muted small">Proyecto no oficial: lee datos públicos de Letterboxd, sin relación con Letterboxd Ltd.</footer>
+  <div id="confetti" class="confetti" popover="manual" aria-hidden="true"></div>
+  <div id="toast" class="toast" role="status"></div>
+  <footer class="foot muted small">
+    <span data-i18n="foot.disclaimer"></span>
+    <span class="lang-switch"><button data-lang="es">ES</button> · <button data-lang="en">EN</button></span>
+  </footer>
   <script type="module" src="/app.js"></script>
 </body>
 </html>

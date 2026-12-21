@@ -1,9 +1,13 @@
 import { readLetterboxdExport } from "./zip.js";
+import { t, lang, setLang, applyI18n } from "./i18n.js";
 
 const $ = (s) => document.querySelector(s);
-const COLORS = ["#f5a524", "#2fcf6f", "#3fb5f0", "#e5484d", "#b07cff", "#ff7ab6", "#4dd4c4", "#e8d04b", "#ff8a4c", "#8fd14f", "#7aa7ff", "#d9a0ff"];
+const $$ = (s) => [...document.querySelectorAll(s)];
+const COLORS = ["#ff5a6e", "#7c6cff", "#2fcf6f", "#f5a524", "#3fb5f0", "#ff7ab6", "#4dd4c4", "#e8d04b", "#ff8a4c", "#8fd14f", "#7aa7ff", "#d9a0ff"];
 const POLL_MS = 15000;
-const GRID_LIMIT = 400;
+const POLL_IDLE_MS = 45000;
+const GRID_LIMIT = 300;
+const BRAND = "WatchMatch";
 
 const state = {
   room: null,
@@ -11,7 +15,7 @@ const state = {
   min: null,
   search: "",
   sort: "match",
-  hideWatched: true, // vetadas
+  showVetoed: false,
   hideSeen: true, // vistas por alguien (o por el grupo)
   maxRuntime: 0,
   minRuntime: 0,
@@ -25,11 +29,15 @@ const state = {
   skipped: new Set(), // descartadas en modo match (solo en este dispositivo)
   matchesShown: new Set(),
   syncing: new Set(),
+  byK: new Map(), // última lista pintada, para el observador de visibilidad
+  justVoted: null,
+  animateNext: false,
 };
 
 const myUsername = () => localStorage.getItem("myUsername") || "";
 const setMyUsername = (u) => u && localStorage.setItem("myUsername", u.toLowerCase());
 const stars = (r) => (r ? "★".repeat(Math.floor(r)) + (r % 1 ? "½" : "") : "");
+const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 // ---------- utilidades ----------
 const esc = (s = "") => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -46,30 +54,37 @@ const GENRES_ES = {
   Horror: "Terror", Music: "Música", Mystery: "Misterio", Romance: "Romance", "Science Fiction": "Ciencia ficción",
   Thriller: "Thriller", "TV Movie": "Telefilm", War: "Bélica", Western: "Western",
 };
-const genreEs = (g) => GENRES_ES[g] || g;
+const genreName = (g) => (lang() === "es" ? GENRES_ES[g] || g : g);
 
 const fmtRuntime = (m) => (m ? (m >= 60 ? `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m` : `${m}m`) : "");
+const listFmt = (arr) => {
+  try { return new Intl.ListFormat(lang(), { style: "long", type: "conjunction" }).format(arr); } catch { return arr.join(", "); }
+};
 
 let toastTimer;
 function toast(msg, error = false) {
-  const t = $("#toast");
-  t.textContent = msg;
-  t.classList.toggle("error", error);
-  t.classList.add("show");
+  const el = $("#toast");
+  el.textContent = msg;
+  el.classList.toggle("error", error);
+  el.classList.add("show");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.remove("show"), error ? 6000 : 3000);
+  toastTimer = setTimeout(() => el.classList.remove("show"), error ? 6000 : 3200);
 }
 
+const haveParam = () => (state.room ? state.room.members.filter((m) => m.rev).map((m) => `${m.id}.${m.rev}`).join(",") : "");
+
 async function api(path, opts = {}) {
-  const res = await fetch("/api" + path, {
-    method: opts.method || "GET",
-    headers: opts.body ? { "Content-Type": "application/json" } : {},
-    body: opts.body ? JSON.stringify(opts.body) : undefined,
-  });
+  let url = "/api" + path;
+  if (opts.have) { const h = haveParam(); if (h) url += (url.includes("?") ? "&" : "?") + "have=" + h; }
+  const headers = { "X-Lang": lang() };
+  if (opts.body) headers["Content-Type"] = "application/json";
+  const res = await fetch(url, { method: opts.method || "GET", headers, body: opts.body ? JSON.stringify(opts.body) : undefined });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `Error ${res.status}`);
+  if (!res.ok) throw new Error(data.error || t("err.http", { status: res.status }));
   return data;
 }
+/** Peticiones a la sala actual: el servidor no reenvía los datos de personas que ya tenemos. */
+const roomApi = (path, opts = {}) => api(`/rooms/${state.room.id}${path}`, { ...opts, have: true });
 
 function rememberRoom(room) {
   const list = JSON.parse(localStorage.getItem("recentRooms") || "[]").filter((r) => r.id !== room.id);
@@ -85,9 +100,9 @@ function memberColor(id) {
   return COLORS[(idx < 0 ? 0 : idx) % COLORS.length];
 }
 
-function avatarHtml(m, tiny = false) {
-  const cls = "avatar" + (tiny ? " tiny" : "");
-  if (m.avatar && !tiny) return `<img class="${cls}" src="${esc(m.avatar)}" alt="" referrerpolicy="no-referrer">`;
+function avatarHtml(m, size = "") {
+  const cls = "avatar" + (size ? " " + size : "");
+  if (m.avatar && size !== "tiny") return `<img class="${cls}" src="${esc(m.avatar)}" alt="" title="${esc(m.name)}" referrerpolicy="no-referrer">`;
   return `<span class="${cls}" style="background:${memberColor(m.id)}" title="${esc(m.name)}">${esc((m.name || "?")[0].toUpperCase())}</span>`;
 }
 
@@ -95,6 +110,7 @@ function filmUrl(f) {
   return f.s ? `https://letterboxd.com/film/${f.s}/` : `https://letterboxd.com/search/films/${encodeURIComponent(f.n + (f.y ? " " + f.y : ""))}/`;
 }
 
+/** Póster para la ficha: si aún no tenemos la ficha, el servidor redirige al póster. */
 function posterUrl(f) {
   const meta = metaCache.get(f.k);
   if (meta && meta.p) return meta.p;
@@ -107,8 +123,6 @@ function posterUrl(f) {
 
 // ---------- fichas de películas (duración, géneros, nota, similares) ----------
 const META_STORE = "filmMeta:v3";
-localStorage.removeItem("filmMeta:v1");
-localStorage.removeItem("filmMeta:v2");
 const metaCache = new Map(); // k -> meta | null (null = no encontrada)
 try {
   for (const [k, v] of Object.entries(JSON.parse(localStorage.getItem(META_STORE) || "{}"))) metaCache.set(k, v);
@@ -195,36 +209,66 @@ function scheduleRender() {
   }, 250);
 }
 
-// ---------- 📺 dónde ver (JustWatch, España) ----------
+// ---------- 📺 dónde ver (JustWatch) ----------
+const COUNTRIES = ["ES", "MX", "AR", "CO", "CL", "PE", "US", "GB", "IE", "CA", "AU", "FR", "DE", "IT", "PT", "BR", "NL"];
+const EU_SKY = ["ES", "PT", "NL"];
 const PLATFORMS = [
   { id: "netflix", name: "Netflix", re: /^netflix/i },
   { id: "prime", name: "Prime Video", re: /amazon prime video|^prime video/i },
   { id: "hbo", name: "HBO Max", re: /^(hbo )?max\b|hbo max/i },
   { id: "disney", name: "Disney+", re: /disney/i },
-  { id: "movistar", name: "Movistar Plus+", re: /movistar/i },
-  { id: "filmin", name: "Filmin", re: /filmin/i },
   { id: "appletv", name: "Apple TV+", re: /apple tv(\+| plus)$/i },
-  { id: "skyshowtime", name: "SkyShowtime", re: /sky ?showtime/i },
   { id: "mubi", name: "MUBI", re: /mubi/i },
-  { id: "atresplayer", name: "Atresplayer", re: /atresplayer/i },
-  { id: "rtve", name: "RTVE Play", re: /rtve/i },
-  { id: "flixole", name: "FlixOlé", re: /flixol/i },
+  { id: "paramount", name: "Paramount+", re: /paramount/i, c: ["US", "GB", "IE", "CA", "AU", "MX", "AR", "CO", "CL", "PE", "BR", "FR", "DE", "IT"] },
+  { id: "skyshowtime", name: "SkyShowtime", re: /sky ?showtime/i, c: EU_SKY },
+  { id: "movistar", name: "Movistar Plus+", re: /movistar/i, c: ["ES"] },
+  { id: "filmin", name: "Filmin", re: /filmin/i, c: ["ES", "PT", "MX"] },
+  { id: "atresplayer", name: "Atresplayer", re: /atresplayer/i, c: ["ES"] },
+  { id: "rtve", name: "RTVE Play", re: /rtve/i, c: ["ES"] },
+  { id: "flixole", name: "FlixOlé", re: /flixol/i, c: ["ES"] },
+  { id: "hulu", name: "Hulu", re: /^hulu/i, c: ["US"] },
+  { id: "peacock", name: "Peacock", re: /peacock/i, c: ["US"] },
+  { id: "criterion", name: "Criterion Channel", re: /criterion/i, c: ["US", "CA"] },
+  { id: "now", name: "NOW", re: /^now\b/i, c: ["GB", "IE"] },
+  { id: "bbc", name: "BBC iPlayer", re: /bbc/i, c: ["GB"] },
+  { id: "channel4", name: "Channel 4", re: /channel 4/i, c: ["GB"] },
+  { id: "vix", name: "ViX", re: /^vix/i, c: ["MX", "AR", "CO", "CL", "PE", "US"] },
+  { id: "canal", name: "Canal+", re: /canal\+/i, c: ["FR"] },
+  { id: "wow", name: "WOW", re: /^wow\b/i, c: ["DE"] },
+  { id: "crave", name: "Crave", re: /crave/i, c: ["CA"] },
+  { id: "stan", name: "Stan", re: /^stan\b/i, c: ["AU"] },
+  { id: "globoplay", name: "Globoplay", re: /globoplay/i, c: ["BR"] },
+  { id: "videoland", name: "Videoland", re: /videoland/i, c: ["NL"] },
 ];
-const WHERE_STORE = "where:v1";
+const platformsFor = (c) => PLATFORMS.filter((p) => !p.c || p.c.includes(c));
+
+function defaultCountry() {
+  const region = (navigator.language || "").split("-")[1]?.toUpperCase();
+  if (COUNTRIES.includes(region)) return region;
+  return lang() === "es" ? "ES" : "US";
+}
+const country = () => localStorage.getItem("country") || defaultCountry();
+const countryName = (c = country()) => {
+  try { return new Intl.DisplayNames([lang()], { type: "region" }).of(c); } catch { return c; }
+};
+const jwLanguage = (c) => (["ES", "MX", "AR", "CO", "CL", "PE"].includes(c) ? "es" : { BR: "pt", PT: "pt", FR: "fr", DE: "de", IT: "it", NL: "nl" }[c] || "en");
+
+const WHERE_STORE = "where:v2";
 const WHERE_TTL = 12 * 3600e3;
 const whereCache = new Map(); // k -> { found, url, offers }
 try {
   const saved = JSON.parse(localStorage.getItem(WHERE_STORE) || "{}");
-  if (Date.now() - (saved.at || 0) < WHERE_TTL) for (const [k, v] of Object.entries(saved.data || {})) whereCache.set(k, v);
+  if (Date.now() - (saved.at || 0) < WHERE_TTL && saved.country === country()) for (const [k, v] of Object.entries(saved.data || {})) whereCache.set(k, v);
 } catch { /* caché corrupta */ }
+localStorage.removeItem("where:v1");
 let saveWhereTimer;
 function persistWhere() {
   clearTimeout(saveWhereTimer);
   saveWhereTimer = setTimeout(() => {
     try {
       const prev = JSON.parse(localStorage.getItem(WHERE_STORE) || "{}");
-      const at = Date.now() - (prev.at || 0) < WHERE_TTL ? prev.at : Date.now();
-      localStorage.setItem(WHERE_STORE, JSON.stringify({ at, data: Object.fromEntries([...whereCache.entries()].slice(-1500)) }));
+      const at = prev.country === country() && Date.now() - (prev.at || 0) < WHERE_TTL ? prev.at : Date.now();
+      localStorage.setItem(WHERE_STORE, JSON.stringify({ at, country: country(), data: Object.fromEntries([...whereCache.entries()].slice(-1500)) }));
     } catch { /* lleno */ }
   }, 500);
 }
@@ -268,9 +312,11 @@ function pumpWhere() {
   while (whereRunning < 3 && whereQueue.length) {
     const batch = whereQueue.splice(0, 15);
     whereRunning++;
+    const c = country();
     const giveUp = (it) => { whereInflight.delete(it.k); whereFailed.add(it.k); };
-    api("/where", { method: "POST", body: { country: "ES", items: batch.map(({ tries, ...it }) => it) } })
+    api("/where", { method: "POST", body: { country: c, language: jwLanguage(c), items: batch.map(({ tries, ...it }) => it) } })
       .then(({ where, pending }) => {
+        if (c !== country()) return batch.forEach((it) => whereInflight.delete(it.k)); // cambió el país mientras tanto
         for (const [k, v] of Object.entries(where)) { whereCache.set(k, v); whereInflight.delete(k); }
         for (const it of batch.filter((x) => pending.includes(x.k))) { if (++it.tries < 5) whereQueue.push(it); else giveUp(it); }
         for (const it of batch) if (!whereCache.has(it.k) && !pending.includes(it.k)) giveUp(it);
@@ -291,17 +337,19 @@ function onMyPlatforms(k) {
   if (!whereCache.has(k)) return metaCache.get(k) === null || whereFailed.has(k) || failed.has(k) ? [] : null;
   const prefs = platformPrefs();
   const w = whereCache.get(k);
-  const offers = [...(w.offers?.FLATRATE || []), ...(prefs.free ? [...(w.offers?.FREE || []), ...(w.offers?.ADS || [])] : [])];
-  return offers.filter((o) => PLATFORMS.some((p) => prefs.ids.includes(p.id) && p.re.test(o.name)) ||
-    (prefs.free && (w.offers?.FREE || []).concat(w.offers?.ADS || []).includes(o)));
+  const free = [...(w.offers?.FREE || []), ...(w.offers?.ADS || [])];
+  const offers = [...(w.offers?.FLATRATE || []), ...(prefs.free ? free : [])];
+  return offers.filter((o) => platformsFor(country()).some((p) => prefs.ids.includes(p.id) && p.re.test(o.name)) ||
+    (prefs.free && free.includes(o)));
 }
 
 function providersHtml(k, max = 4) {
   const w = whereCache.get(k);
   if (!w || !w.found) return "";
   const subs = [...(w.offers?.FLATRATE || []), ...(w.offers?.FREE || []), ...(w.offers?.ADS || [])];
-  if (!subs.length) return w.offers?.RENT?.length ? `<div class="providers muted small">💶 Alquiler desde ${esc(cheapest(w.offers.RENT) || "")}</div>` : "";
+  if (!subs.length) return w.offers?.RENT?.length ? `<div class="providers muted small">${esc(t("where.rentFrom", { price: cheapest(w.offers.RENT) || "" }))}</div>` : "";
   const mine = new Set((onMyPlatforms(k) || []).map((o) => o.name));
+  subs.sort((a, b) => (mine.has(b.name) ? 1 : 0) - (mine.has(a.name) ? 1 : 0));
   return `<div class="providers">${subs.slice(0, max).map((o) =>
     `<img src="${esc(o.icon)}" alt="${esc(o.name)}" title="${esc(o.name)}" class="${mine.has(o.name) ? "mine" : ""}" loading="lazy">`).join("")}${subs.length > max ? `<span class="muted small">+${subs.length - max}</span>` : ""}</div>`;
 }
@@ -314,17 +362,17 @@ function cheapest(list) {
 
 function whereSectionHtml(k) {
   const w = whereCache.get(k);
-  if (!w) return `<p class="muted small">📺 Buscando dónde verla en España…</p>`;
-  if (!w.found || !Object.keys(w.offers || {}).length) return `<p class="muted small">📺 No está en ninguna plataforma en España ahora mismo.</p>`;
-  const KIND = { FLATRATE: "Suscripción", FREE: "Gratis", ADS: "Gratis con anuncios", RENT: "Alquiler", BUY: "Compra" };
+  if (!w) return `<p class="muted small">${esc(t("where.loading", { country: countryName() }))}</p>`;
+  if (!w.found || !Object.keys(w.offers || {}).length) return `<p class="muted small">${esc(t("where.none", { country: countryName() }))}</p>`;
+  const KIND = { FLATRATE: t("where.flatrate"), FREE: t("where.free"), ADS: t("where.ads"), RENT: t("where.rent"), BUY: t("where.buy") };
   const mine = new Set((onMyPlatforms(k) || []).map((o) => o.name));
-  return `<div class="where"><h4>📺 Dónde verla en España</h4>` +
+  return `<div class="where"><h4>${esc(t("where.title", { country: countryName() }))}</h4>` +
     Object.entries(KIND).filter(([kind]) => w.offers[kind]?.length).map(([kind, label]) => `
-      <div class="where-row"><span class="where-kind">${label}</span>
+      <div class="where-row"><span class="where-kind">${esc(label)}</span>
         ${w.offers[kind].map((o) => `<a href="${esc(o.url || w.url || "#")}" target="_blank" rel="noopener" class="where-item ${mine.has(o.name) ? "mine" : ""}" title="${esc(o.name)}">
           <img src="${esc(o.icon)}" alt="" loading="lazy"><span>${esc(o.name)}${o.price ? ` · ${esc(o.price)}` : ""}</span></a>`).join("")}
       </div>`).join("") +
-    `<p class="muted small attribution">Datos de <a href="${esc(w.url || "https://www.justwatch.com/es")}" target="_blank" rel="noopener">JustWatch</a>${mine.size ? " · ✓ = en vuestras plataformas" : ""}</p></div>`;
+    `<p class="muted small attribution">${t("where.source", { url: esc(w.url || "https://www.justwatch.com") })}${mine.size ? " · " + esc(t("where.mine")) : ""}</p></div>`;
 }
 
 /** ¿Pasa los filtros de duración, género, nota y plataformas? null = aún no lo sabemos. */
@@ -355,32 +403,43 @@ function route() {
   else showHome();
 }
 
+function closeDialogs() { $$("dialog[open]").forEach((d) => d.close()); }
+
 function showHome() {
   stopPolling();
+  closeDialogs();
   state.room = null;
   $("#home").classList.remove("hidden");
   $("#room").classList.add("hidden");
-  $("#room-header").classList.add("hidden");
-  document.title = "CineMatch · watchlist compartida";
+  $("#room-name").classList.add("hidden");
+  $("#invite-btn").classList.add("hidden");
+  document.body.classList.remove("in-room");
+  document.title = `${BRAND} · ${t("home.title")}`;
   if (myUsername() && !$("#create-user").value) $("#create-user").value = myUsername();
   const recent = JSON.parse(localStorage.getItem("recentRooms") || "[]");
   $("#recent").innerHTML = recent.length
-    ? `<p class="muted small">Tus salas recientes</p>` + recent.map((r) => `<a href="/r/${esc(r.id)}">${esc(r.name)} <span class="muted small">· ${esc(r.id)}</span></a>`).join("")
+    ? `<p class="muted small">${esc(t("home.recent"))}</p>` + recent.map((r) => `<a href="/r/${esc(r.id)}">${esc(r.name)} <span aria-hidden="true">›</span></a>`).join("")
     : "";
 }
 
 async function openRoom(id) {
+  closeDialogs();
   $("#home").classList.add("hidden");
   $("#room").classList.remove("hidden");
-  $("#room-header").classList.remove("hidden");
+  $("#room-name").classList.remove("hidden");
+  $("#invite-btn").classList.remove("hidden");
+  document.body.classList.add("in-room");
+  if (state.room?.id !== id) { state.room = null; state.min = null; $("#grid").innerHTML = ""; }
   state.me = localStorage.getItem("me:" + id);
   state.ideas = [];
   state.ideasSeen = new Set();
+  state.animateNext = true;
   $("#ideas-grid").innerHTML = "";
   $("#ideas-status").textContent = "";
   try {
     setRoom(await api(`/rooms/${id}`));
     startPolling();
+    if (!state.me && !sessionStorage.getItem("skipWelcome:" + id)) openWelcome();
   } catch (e) {
     toast(e.message, true);
     history.replaceState(null, "", "/");
@@ -388,7 +447,26 @@ async function openRoom(id) {
   }
 }
 
-function setRoom(room) {
+/** Completa las personas que el servidor no reenvió (no han cambiado). null si falta alguna. */
+function hydrate(room) {
+  const prev = state.room && state.room.id === room.id ? new Map(state.room.members.map((m) => [m.id, m])) : new Map();
+  let missing = false;
+  room.members = room.members.map((m) => {
+    if (!m.same) return m;
+    const p = prev.get(m.id);
+    if (p && p.rev === m.rev) return p;
+    missing = true;
+    return m;
+  });
+  return missing ? null : room;
+}
+
+function setRoom(raw) {
+  const room = hydrate(raw);
+  if (!room) { // no debería pasar: pedimos la sala entera
+    api(`/rooms/${raw.id}`).then(setRoom).catch(() => {});
+    return;
+  }
   const prevCount = state.room && state.room.id === room.id ? state.room.members.length : null;
   room.vetoes ||= {};
   room.extras ||= {};
@@ -421,15 +499,14 @@ function setRoom(room) {
 async function autoSync() {
   if (state.syncing.size || !state.room) return;
   const now = Date.now();
-  const roomId = state.room.id;
   const stale = state.room.members.find((m) => m.username && (!m.seenAt || now - m.seenAt > 12 * 3600e3));
   const old = state.room.members.find((m) => m.source === "letterboxd" && now - (m.syncedAt || 0) > 24 * 3600e3);
   const target = stale || old;
   if (!target) return;
+  const roomId = state.room.id;
   state.syncing.add(target.id);
   try {
-    const path = stale ? `/rooms/${roomId}/members/${target.id}/seen` : `/rooms/${roomId}/members/${target.id}/refresh`;
-    const { room } = await api(path, { method: "POST" });
+    const { room } = await roomApi(stale ? `/members/${target.id}/seen` : `/members/${target.id}/refresh`, { method: "POST" });
     state.syncing.delete(target.id);
     if (state.room && state.room.id === roomId) setRoom(room);
   } catch {
@@ -453,18 +530,25 @@ function checkMatches(silent) {
   }
 }
 
+// sondeo: cada 15 s mientras se usa; más espaciado si nadie toca nada; nada con la pestaña oculta
 let pollTimer;
-function startPolling() {
-  stopPolling();
-  pollTimer = setInterval(async () => {
-    if (document.hidden || !state.room || $("#film-dialog").open) return;
+let lastActivity = Date.now();
+async function poll() {
+  if (!document.hidden && state.room) {
     try {
-      const room = await api(`/rooms/${state.room.id}?since=${state.room.updatedAt}`);
-      if (!room.unchanged && room.updatedAt !== state.room.updatedAt) setRoom(room);
+      const room = await api(`/rooms/${state.room.id}?since=${state.room.updatedAt}`, { have: true });
+      if (!room.unchanged && room.updatedAt !== state.room?.updatedAt && room.id === state.room?.id) { lastActivity = Date.now(); setRoom(room); }
     } catch { /* silencioso */ }
-  }, POLL_MS);
+  }
+  schedulePoll();
 }
-function stopPolling() { clearInterval(pollTimer); }
+function schedulePoll() {
+  clearTimeout(pollTimer);
+  pollTimer = setTimeout(poll, Date.now() - lastActivity > 180000 ? POLL_IDLE_MS : POLL_MS);
+}
+function startPolling() { lastActivity = Date.now(); schedulePoll(); }
+function stopPolling() { clearTimeout(pollTimer); }
+addEventListener("pointerdown", () => { lastActivity = Date.now(); }, { passive: true });
 
 // ---------- cálculo ----------
 function aggregate() {
@@ -499,21 +583,21 @@ function decorate(f) {
 
 /** Lista según modo, búsqueda y vistas, SIN aplicar los filtros que necesitan fichas. */
 function baseList() {
-  const q = state.search.trim().toLowerCase();
+  const q = slugify(state.search.trim());
   let list = aggregate().map(decorate);
   if (state.mode === "common") list = list.filter((f) => f.who.length >= state.min || f.extra);
   if (state.mode === "votes") list = list.filter((f) => f.votes.length);
-  if (state.hideWatched) list = list.filter((f) => !f.vetoes.length);
+  if (!state.showVetoed) list = list.filter((f) => !f.vetoes.length);
   if (state.hideSeen) list = list.filter((f) => !f.watched && !f.seenBy.length);
-  if (q) list = list.filter((f) => f.n.toLowerCase().includes(q) || String(f.y || "").includes(q));
+  if (q) list = list.filter((f) => slugify(f.n).includes(q) || String(f.y || "").includes(q));
   return list;
 }
 
 function sortList(list) {
-  const byTitle = (a, b) => a.n.localeCompare(b.n, "es");
+  const byTitle = (a, b) => a.n.localeCompare(b.n, lang());
   const meta = (f) => metaCache.get(f.k) || {};
   const sorters = {
-    match: (a, b) => b.who.length - a.who.length || b.votes.length - a.votes.length || byTitle(a, b),
+    match: (a, b) => b.who.length - a.who.length || b.votes.length - a.votes.length || (meta(b).rt || 0) - (meta(a).rt || 0) || byTitle(a, b),
     votes: (a, b) => b.votes.length - a.votes.length || b.who.length - a.who.length || byTitle(a, b),
     rating: (a, b) => (meta(b).rt || 0) - (meta(a).rt || 0) || byTitle(a, b),
     short: (a, b) => (meta(a).r || 9999) - (meta(b).r || 9999) || byTitle(a, b),
@@ -526,44 +610,57 @@ function sortList(list) {
 
 const needsMeta = () => state.maxRuntime || state.minRuntime || state.genre || state.minRating || state.sort === "rating" || state.sort === "short" || platformFilterOn();
 
+function activeFilterCount() {
+  const n = state.room?.members.length || 0;
+  return [state.maxRuntime || state.minRuntime, state.genre, state.minRating, platformFilterOn(),
+    state.mode === "common" && n > 1 && state.min < n, !state.hideSeen, state.showVetoed].filter(Boolean).length;
+}
+
 // ---------- render ----------
 function render() {
   const room = state.room;
   const n = room.members.length;
-  document.title = `${room.name} · CineMatch`;
-  $("#room-name").textContent = room.name;
-  $("#member-count").textContent = n ? `(${n})` : "";
-  $("#room").classList.toggle("has-members", n > 0);
+  document.title = `${room.name} · ${BRAND}`;
+  $("#room-name").innerHTML = `<span>${esc(room.name)}</span><small aria-hidden="true">✎</small>`;
 
-  $("#member-list").innerHTML = room.members.map((m) => `
-    <li class="member">
-      ${avatarHtml(m)}
-      <div class="info">
-        <b>${esc(m.name)}${m.id === state.me ? " <span class='muted small'>(tú)</span>" : ""}</b>
-        <span>${m.films.length} en watchlist${m.truncated ? " (parcial)" : ""} · ${m.source === "csv" ? "CSV" : "@" + esc(m.username)}</span>
-        <span>${state.syncing.has(m.id) ? "sincronizando vistas…" : m.seen ? `${m.seen.length} vistas${m.seenComplete ? "" : " recientes"}` : m.username ? "vistas pendientes" : ""}</span>
-      </div>
-      ${m.source === "letterboxd" ? `<button data-refresh="${m.id}" title="Actualizar desde Letterboxd">⟳</button>` : ""}
-      <button data-remove="${m.id}" title="Quitar">✕</button>
-    </li>`).join("") || `<li class="muted small">Aún no hay nadie. Añade tu usuario de Letterboxd y comparte el enlace de la sala.</li>`;
+  // tira de personas
+  const shown = room.members.slice(0, 6);
+  $("#people-avatars").innerHTML = shown.map((m) => avatarHtml(m, "small")).join("") +
+    (n > shown.length ? `<span class="avatar small more">+${n - shown.length}</span>` : "");
+  const names = room.members.map((m) => (m.id === state.me ? t("people.you") : m.name));
+  $("#people-label").textContent = !n ? t("people.empty") : n === 1 ? t("people.onlyOne", { name: names[0] }) : listFmt(names);
 
-  $("#whoami").innerHTML = `<option value="">— elige —</option>` +
-    room.members.map((m) => `<option value="${m.id}" ${m.id === state.me ? "selected" : ""}>${esc(m.name)}</option>`).join("");
-
-  renderAffinity();
-  renderHistory();
-  renderJoinBanner();
-  const url = location.origin + "/r/" + room.id;
-  $("#wa-btn").href = "https://wa.me/?text=" + encodeURIComponent(`🎬 ¿Qué vemos? Únete a «${room.name}» y pon tu Letterboxd: ${url}`);
-
-  $("#min-select").innerHTML = Array.from({ length: Math.max(n, 1) }, (_, i) => i + 1).reverse()
-    .map((v) => `<option value="${v}" ${v === state.min ? "selected" : ""}>${v === n && n > 1 ? `Todos (${v})` : `${v} de ${n || 1}`}</option>`).join("");
-  $(".min-label").classList.toggle("hidden", state.mode !== "common" || n < 2);
-  document.querySelectorAll("#mode-seg button").forEach((b) => b.classList.toggle("active", b.dataset.mode === state.mode));
+  renderPeople();
+  $$("#mode-seg button").forEach((b) => b.classList.toggle("active", b.dataset.mode === state.mode));
   $("#ideas").classList.toggle("hidden", state.mode !== "ideas");
   $("#foryou").classList.toggle("hidden", state.mode !== "foryou");
-
   renderFilms();
+}
+
+function renderPeople() {
+  const room = state.room;
+  $("#member-list").innerHTML = room.members.map((m) => `
+    <li class="member ${m.id === state.me ? "me" : ""}">
+      ${avatarHtml(m)}
+      <div class="info">
+        <b>${esc(m.name)}${m.id === state.me ? ` <span class="pill">${esc(t("people.youTag"))}</span>` : ""}</b>
+        <span>${esc(t("people.wl", { n: m.films.length }))}${m.truncated ? " " + esc(t("people.partial")) : ""} · ${m.source === "csv" ? "CSV" : "@" + esc(m.username)}</span>
+        <span>${esc(state.syncing.has(m.id) ? t("people.syncing") : m.seen ? t(m.seenComplete ? "people.seen" : "people.seenRecent", { n: m.seen.length }) : m.username ? t("people.seenPending") : "")}</span>
+      </div>
+      ${m.id !== state.me ? `<button class="iconbtn" data-iam="${m.id}" title="${esc(t("people.iam"))}">${esc(t("people.iamShort"))}</button>` : ""}
+      ${m.source === "letterboxd" ? `<button class="iconbtn" data-refresh="${m.id}" title="${esc(t("people.refresh"))}">⟳</button>` : ""}
+      <button class="iconbtn" data-remove="${m.id}" title="${esc(t("people.remove"))}">✕</button>
+    </li>`).join("") || `<li class="muted small">${esc(t("people.none"))}</li>`;
+
+  // si solo tenemos tus vistas recientes (RSS), te sugerimos el export completo
+  const me = memberById(state.me);
+  const partial = me && me.seenSource !== "zip" && me.seenSource !== "films" && localStorage.getItem("nudgeZip") !== "no";
+  $("#zip-nudge").classList.toggle("hidden", !partial);
+  if (partial) {
+    $("#zip-nudge").innerHTML = `${t("people.nudge")} <div class="row"><button class="btn small" id="open-zip">${esc(t("people.import"))}</button> <button class="btn ghost small" id="hide-nudge">${esc(t("people.notNow"))}</button></div>`;
+  }
+  renderAffinity();
+  renderHistory();
 }
 
 function renderAffinity() {
@@ -590,55 +687,30 @@ function renderAffinity() {
     pairs.push({ a, b, common, compat, n, worst, best });
   }
   pairs.sort((x, y) => (y.compat ?? -1) - (x.compat ?? -1) || y.common - x.common);
-  $("#affinity").innerHTML = `<h4>Afinidad por parejas</h4>` + pairs.slice(0, 12).map((p) => `
+  $("#affinity").innerHTML = `<h4>${esc(t("aff.title"))}</h4>` + pairs.slice(0, 12).map((p) => `
     <div class="pair">
       <div class="pair-head"><span>${esc(p.a.name)} & ${esc(p.b.name)}</span>
-        <span>${p.compat !== null ? `<b title="Compatibilidad de gustos según sus notas en ${p.n} películas">🎯 ${p.compat}%</b> · ` : ""}<span class="muted" title="Películas en común en la watchlist">${p.common} en común</span></span></div>
-      ${p.worst && p.worst.diff >= 2 ? `<div class="muted small">⚔️ Os divide: ${esc(p.worst.f.n)} (${stars(p.worst.ra)} vs ${stars(p.worst.rb)})</div>` : ""}
-      ${p.best ? `<div class="muted small">🤝 Os une: ${esc(p.best.f.n)}</div>` : ""}
+        <span>${p.compat !== null ? `<b title="${esc(t("aff.compatTitle", { n: p.n }))}">🎯 ${p.compat}%</b> · ` : ""}<span class="muted">${esc(t("aff.common", { n: p.common }))}</span></span></div>
+      ${p.compat !== null ? `<div class="bar"><i style="--w:${p.compat}%"></i></div>` : ""}
+      ${p.worst && p.worst.diff >= 2 ? `<div class="muted small">${esc(t("aff.divides", { film: p.worst.f.n, a: stars(p.worst.ra), b: stars(p.worst.rb) }))}</div>` : ""}
+      ${p.best ? `<div class="muted small">${esc(t("aff.unites", { film: p.best.f.n }))}</div>` : ""}
     </div>`).join("") +
-    (pairs.some((p) => p.compat !== null) ? "" : `<p class="muted small">La compatibilidad de gustos aparece cuando se sincronizan las notas de Letterboxd.</p>`);
+    (pairs.some((p) => p.compat !== null) ? "" : `<p class="muted small">${esc(t("aff.needRatings"))}</p>`);
 }
 
 function renderHistory() {
   const h = state.room.history || [];
-  $("#history").innerHTML = h.length ? `<h4>🍿 Habéis visto</h4>` + h.slice(0, 8).map((x) => `
-    <div class="pair"><a href="${filmUrl(x)}" target="_blank" rel="noopener">${esc(x.n)}</a>
-      <span class="muted small">${new Date(x.at).toLocaleDateString("es", { day: "numeric", month: "short" })}</span></div>`).join("") : "";
-}
-
-function renderJoinBanner() {
-  const room = state.room;
-  const u = myUsername();
-  const isMember = state.me || (u && room.members.some((m) => m.username === u));
-  const b = $("#join-banner");
-  b.classList.remove("nudge");
-  if (isMember) {
-    // ya estás: si solo tenemos tus vistas recientes (RSS), te sugerimos el historial completo
-    const me = memberById(state.me);
-    const partial = me && me.seenSource !== "zip" && me.seenSource !== "films" && localStorage.getItem("nudgeZip") !== "no";
-    b.classList.toggle("hidden", !partial);
-    if (partial) {
-      b.classList.add("nudge");
-      b.innerHTML = `📦 Letterboxd solo deja leer tus últimas vistas. Importa tu <b>export ZIP</b> (Settings → Data) para que "Para ti", la compatibilidad y el filtro de vistas sean completos.
-        <button class="btn small" id="open-zip">Importar</button> <button class="btn ghost small" id="hide-nudge">Ahora no</button>`;
-    }
-    return;
-  }
-  b.classList.remove("hidden");
-  b.innerHTML = u
-    ? `👋 ¿Eres <b>@${esc(u)}</b>? <button class="btn primary small" id="add-me">Añadirme</button>`
-    : room.members.length
-      ? `👋 ¿Te unes? Escribe tu usuario de Letterboxd aquí abajo. Si ya estás, elige quién eres más abajo.`
-      : `👋 Empieza añadiendo tu usuario de Letterboxd.`;
+  $("#history").innerHTML = h.length ? `<h4>${esc(t("history.title"))}</h4>` + h.slice(0, 8).map((x) => `
+    <div class="pair row-pair"><a href="${filmUrl(x)}" target="_blank" rel="noopener">${esc(x.n)}</a>
+      <span class="muted small">${new Date(x.at).toLocaleDateString(lang(), { day: "numeric", month: "short" })}</span></div>`).join("") : "";
 }
 
 function updateGenreOptions(films) {
   const genres = new Set();
   for (const f of films) for (const g of metaCache.get(f.k)?.g || []) genres.add(g);
   if (state.genre) genres.add(state.genre);
-  const sorted = [...genres].sort((a, b) => genreEs(a).localeCompare(genreEs(b), "es"));
-  const html = `<option value="">Todos</option>` + sorted.map((g) => `<option value="${esc(g)}" ${g === state.genre ? "selected" : ""}>${esc(genreEs(g))}</option>`).join("");
+  const sorted = [...genres].sort((a, b) => genreName(a).localeCompare(genreName(b), lang()));
+  const html = `<option value="">${esc(t("filters.anyGenre"))}</option>` + sorted.map((g) => `<option value="${esc(g)}" ${g === state.genre ? "selected" : ""}>${esc(genreName(g))}</option>`).join("");
   if ($("#genre").innerHTML !== html) $("#genre").innerHTML = html;
 }
 
@@ -655,7 +727,15 @@ function seenHtml(f) {
   const by = f.seenBy || state.seenIdx.get(f.k) || [];
   if (!by.length) return "";
   const parts = by.slice(0, 3).map((x) => `${esc(memberName(x.id) || "?")}${x.r ? " " + stars(x.r) : ""}${x.l ? " ❤" : ""}`);
-  return `<div class="seen" title="Ya la ha visto">👁 ${parts.join(" · ")}${by.length > 3 ? ` +${by.length - 3}` : ""}</div>`;
+  return `<div class="seen" title="${esc(t("card.seenTitle"))}">👁 ${parts.join(" · ")}${by.length > 3 ? ` +${by.length - 3}` : ""}</div>`;
+}
+
+/** Póster de tarjeta: solo con la ficha ya cargada (así no gastamos una petición por póster). */
+function cardPosterHtml(f) {
+  const m = metaCache.get(f.k);
+  const ph = `<div class="ph ${m === undefined && !failed.has(f.k) ? "loading" : ""}">${esc(f.n)}</div>`;
+  if (!m || !m.p) return ph;
+  return `${ph}<img loading="lazy" decoding="async" src="${esc(m.p)}" alt="" onload="this.classList.add('in');this.previousElementSibling&&this.previousElementSibling.remove()" onerror="this.remove()">`;
 }
 
 function cardHtml(f, n, extraBody = "") {
@@ -663,16 +743,15 @@ function cardHtml(f, n, extraBody = "") {
   const vetoed = state.me && f.vetoes?.includes(state.me);
   const all = n > 1 && f.who.length === n;
   return `
-    <article class="card ${f.watched ? "watched" : ""}" data-k="${esc(f.k)}">
-      <div class="poster" data-open="${esc(f.k)}">
-        <div class="ph">${esc(f.n)}</div>
-        <img loading="lazy" src="${esc(posterUrl(f))}" alt="${esc(f.n)}" onerror="this.remove()" onload="this.previousElementSibling && this.previousElementSibling.remove()">
-        ${n > 1 && f.who.length ? `<span class="badge ${all ? "all" : ""}">${f.who.length}/${n}</span>` : ""}
-        ${f.extra ? `<span class="tag">💡 sugerida</span>` : ""}
+    <article class="card ${f.watched ? "watched" : ""} ${f.vetoes?.length ? "vetoed" : ""}" data-k="${esc(f.k)}">
+      <div class="poster" data-open="${esc(f.k)}" role="button" tabindex="0" aria-label="${esc(f.n)}">
+        ${cardPosterHtml(f)}
+        ${n > 1 && f.who.length ? `<span class="badge ${all ? "all" : ""}">${all ? esc(t("card.all")) : `${f.who.length}/${n}`}</span>` : ""}
+        ${f.extra ? `<span class="tag">💡 ${esc(t("card.suggested"))}</span>` : ""}
         <div class="actions">
-          <a href="${filmUrl(f)}" target="_blank" rel="noopener" title="Ver en Letterboxd">↗</a>
-          ${f.votes ? `<button data-veto="${esc(f.k)}" title="${vetoed ? "Quitar veto" : "Vetar (no me apetece)"}">${vetoed ? "↺" : "👎"}</button>
-          <button data-watched="${esc(f.k)}" title="${f.watched ? "Desmarcar" : "Marcar como vista por el grupo"}">${f.watched ? "↺" : "✓"}</button>` : ""}
+          <a href="${filmUrl(f)}" target="_blank" rel="noopener" title="${esc(t("card.letterboxd"))}">↗</a>
+          ${f.votes ? `<button data-veto="${esc(f.k)}" title="${esc(t(vetoed ? "card.unveto" : "card.veto"))}">${vetoed ? "↺" : "👎"}</button>
+          <button data-watched="${esc(f.k)}" title="${esc(t(f.watched ? "card.unwatch" : "card.watch"))}">${f.watched ? "↺" : "✓"}</button>` : ""}
         </div>
       </div>
       <div class="title">${esc(f.n)} ${f.y ? `<small>${f.y}</small>` : ""}</div>
@@ -681,31 +760,81 @@ function cardHtml(f, n, extraBody = "") {
       ${seenHtml(f)}
       ${extraBody}
       <div class="meta">
-        <div class="who">${f.who.map(memberById).filter(Boolean).map((m) => avatarHtml(m, true)).join("")}</div>
-        ${f.votes ? `<button class="vote ${voted ? "on" : ""}" data-vote="${esc(f.k)}" title="${f.votes.map(memberName).filter(Boolean).join(", ") || "Votar"}">★ ${f.votes.length || ""}</button>` : ""}
+        <div class="who">${f.who.map(memberById).filter(Boolean).map((m) => avatarHtml(m, "tiny")).join("")}</div>
+        ${f.votes ? `<button class="vote ${voted ? "on" : ""} ${state.justVoted === f.k ? "pop" : ""}" data-vote="${esc(f.k)}" title="${esc(f.votes.map(memberName).filter(Boolean).join(", ") || t("card.vote"))}" aria-pressed="${voted ? "true" : "false"}">★ ${f.votes.length || ""}</button>` : ""}
       </div>
     </article>`;
+}
+
+/**
+ * Pinta una cuadrícula sin rehacer lo que no ha cambiado (los pósters no parpadean y
+ * solo se animan las tarjetas nuevas).
+ */
+function patchGrid(el, items, animate) {
+  const old = new Map([...el.children].filter((c) => c.dataset.k).map((c) => [c.dataset.k, c]));
+  [...el.children].filter((c) => !c.dataset.k).forEach((c) => c.remove());
+  let prev = null;
+  let i = 0;
+  for (const { k, html } of items) {
+    let node = old.get(k);
+    if (node) old.delete(k);
+    if (!node || node._h !== html) {
+      const tpl = document.createElement("template");
+      tpl.innerHTML = html.trim();
+      const fresh = tpl.content.firstElementChild;
+      fresh._h = html;
+      if (!node && animate && !reduceMotion) { fresh.classList.add("enter"); fresh.style.setProperty("--i", Math.min(i, 14)); }
+      if (node) node.replaceWith(fresh);
+      node = fresh;
+    }
+    const want = prev ? prev.nextSibling : el.firstChild;
+    if (want !== node) el.insertBefore(node, want);
+    prev = node;
+    i++;
+  }
+  for (const n of old.values()) n.remove();
+  observeCards(el);
+}
+
+// fichas y plataformas de lo que va apareciendo en pantalla (no de toda la lista de golpe)
+const visibleObserver = "IntersectionObserver" in window ? new IntersectionObserver((entries) => {
+  const films = entries.filter((e) => e.isIntersecting).map((e) => state.byK.get(e.target.dataset.k)).filter(Boolean);
+  if (!films.length) return;
+  queueMeta(films);
+  queueWhere(films);
+}, { rootMargin: "400px 0px" }) : null;
+function observeCards(el) {
+  if (!visibleObserver) return;
+  for (const c of el.children) if (c.dataset.k && !c._obs) { c._obs = true; visibleObserver.observe(c); }
 }
 
 function renderFilms() {
   const room = state.room;
   const n = room.members.length;
   const ideasMode = state.mode === "ideas" || state.mode === "foryou";
+  const animate = state.animateNext;
+  state.animateNext = false;
+  const fc = activeFilterCount();
+  $("#filters-count").textContent = fc;
+  $("#filters-count").classList.toggle("hidden", !fc);
 
   if (!n) {
     $("#summary").innerHTML = "";
-    $("#grid").innerHTML = "";
+    patchGrid($("#grid"), [], false);
+    $("#grid-more").textContent = "";
     $("#meta-status").classList.add("hidden");
     $("#empty").classList.remove("hidden");
-    $("#empty").innerHTML = "👋 Añade al menos un perfil de Letterboxd para empezar.<br>Cuantas más personas, más interesante.";
+    $("#empty").innerHTML = `<p>${esc(t("empty.noMembers"))}</p><button class="btn primary" data-act="welcome">${esc(t("empty.addMe"))}</button>`;
     return;
   }
 
-  let base = sortList(baseList());
-  if (needsMeta() && !ideasMode) queueMeta(base);
-  else if (!ideasMode) queueMeta(base.slice(0, 120)); // para mostrar duración y nota en lo visible
-  // dónde ver: todas si filtramos por plataformas; si no, lo primero que se ve
-  if (!ideasMode) queueWhere(platformFilterOn() ? base : base.slice(0, 60));
+  const base = sortList(baseList());
+  state.byK = new Map(base.map((f) => [f.k, f]));
+  // lo primero que se ve, y todo si hay filtros que necesitan las fichas
+  if (!ideasMode) {
+    queueMeta(needsMeta() ? base : base.slice(0, 36));
+    queueWhere(platformFilterOn() ? base : base.slice(0, 36));
+  }
   updateGenreOptions(base);
 
   let unknown = 0;
@@ -719,17 +848,16 @@ function renderFilms() {
   const total = aggregate().filter((f) => f.who.length);
   const allCommon = n > 1 ? total.filter((f) => f.who.length === n).length : total.length;
   $("#summary").innerHTML = n > 1
-    ? `<b>${allCommon}</b> películas en la watchlist de todos · <b>${total.length}</b> distintas en total` + (ideasMode ? "" : ` · mostrando <b>${list.length}</b>`)
-    : `Mostrando <b>${list.length}</b> películas. Añade a más gente para ver coincidencias.`;
+    ? t("summary.group", { common: allCommon, total: total.length }) + (ideasMode ? "" : " · " + t("summary.showing", { n: list.length }))
+    : `${t("summary.alone", { n: list.length })} <button class="linkbtn" data-act="invite">${esc(t("summary.inviteCta"))}</button>`;
 
   const busy = (metaProgress.total > 0 && metaProgress.done < metaProgress.total) || whereInflight.size > 0;
   $("#meta-status").classList.toggle("hidden", !(unknown && busy) || ideasMode);
-  $("#meta-status").textContent = platformFilterOn()
-    ? `Comprobando duración, géneros y plataformas… (${list.length} encontradas)`
-    : `Comprobando duración y géneros… ${metaProgress.done}/${metaProgress.total}`;
+  $("#meta-status").textContent = platformFilterOn() ? t("status.checkingPlatforms", { n: list.length }) : t("status.checking", { done: metaProgress.done, total: metaProgress.total });
 
   if (ideasMode) {
-    $("#grid").innerHTML = "";
+    patchGrid($("#grid"), [], false);
+    $("#grid-more").textContent = "";
     $("#empty").classList.add("hidden");
     if (state.mode === "ideas") renderIdeas(); else renderForYou();
     return;
@@ -737,12 +865,21 @@ function renderFilms() {
 
   $("#empty").classList.toggle("hidden", list.length > 0 || (unknown > 0 && busy));
   if (!list.length) {
-    $("#empty").innerHTML = state.mode === "votes" ? "Nadie ha votado todavía. Pulsa ★ en las películas que os apetezcan."
-      : `No hay películas con estos filtros. <br><br><button class="btn accent" id="go-ideas">💡 Ver ideas para el grupo</button>`;
+    const lower = state.mode === "common" && n > 1 && state.min > 1;
+    $("#empty").innerHTML = state.mode === "votes"
+      ? `<p>${esc(t("empty.noVotes"))}</p><button class="btn primary" data-act="match">🔥 ${esc(t("action.match"))}</button>`
+      : `<p>${esc(t(state.mode === "common" && n > 1 ? "empty.noCommon" : "empty.noResults"))}</p>
+         <div class="row center-row">
+           ${lower ? `<button class="btn" data-act="lower">${esc(t("empty.lower", { n: state.min - 1, total: n }))}</button>` : ""}
+           ${fc ? `<button class="btn" data-act="reset">${esc(t("filters.reset"))}</button>` : ""}
+           <button class="btn accent" data-act="ideas">💡 ${esc(t("empty.ideas"))}</button>
+         </div>`;
   }
 
-  $("#grid").innerHTML = list.slice(0, GRID_LIMIT).map((f) => cardHtml(f, n)).join("") +
-    (list.length > GRID_LIMIT ? `<p class="muted">…y ${list.length - GRID_LIMIT} más. Usa el buscador o los filtros.</p>` : "");
+  patchGrid($("#grid"), list.slice(0, GRID_LIMIT).map((f) => ({ k: f.k, html: cardHtml(f, n) })), animate);
+  $("#grid-more").textContent = list.length > GRID_LIMIT ? t("grid.more", { n: list.length - GRID_LIMIT }) : "";
+  $("#filters-apply").textContent = t("filters.apply", { n: list.length });
+  state.justVoted = null;
 }
 
 // ---------- ideas: cuando no hay (suficiente) en común ----------
@@ -750,13 +887,14 @@ function renderIdeas() {
   const n = state.room.members.length;
   const inRoom = new Map(aggregate().map((f) => [f.k, f]));
   const shown = state.ideas.filter((i) => passesMetaFilters(i.k) !== false);
-  $("#ideas-grid").innerHTML = shown.map((idea) => {
+  shown.forEach((i) => state.byK.set(i.k, i));
+  patchGrid($("#ideas-grid"), shown.map((idea) => {
     const f = { ...(inRoom.get(idea.k) || { k: idea.k, s: idea.s, n: idea.n, y: idea.y, who: [] }), s: idea.s || inRoom.get(idea.k)?.s };
     const added = !!state.room.extras[idea.k];
     const body = `<p class="reason">${esc(idea.why)}</p>
-      <button class="btn small ${added ? "" : "primary"}" data-extra="${esc(idea.k)}">${added ? "✓ En la sala" : "➕ Añadir a la sala"}</button>`;
-    return cardHtml(decorate(f), n, body);
-  }).join("");
+      <button class="btn small ${added ? "" : "primary"}" data-extra="${esc(idea.k)}">${esc(t(added ? "ideas.added" : "ideas.add"))}</button>`;
+    return { k: idea.k, html: cardHtml(decorate(f), n, body) };
+  }), true);
 }
 
 // ---------- 🎁 Para ti: lo que tus amigos puntuaron alto y tú no has visto ----------
@@ -803,13 +941,12 @@ function renderForYou() {
   const box = $("#foryou");
   const n = state.room.members.length;
   if (!state.me) {
-    box.innerHTML = `<p>Elige quién eres (panel de la izquierda) para ver qué te recomiendan tus amigos.</p>`;
+    box.innerHTML = `<p>${esc(t("foryou.whoami"))}</p><button class="btn primary" data-act="welcome">${esc(t("foryou.whoamiBtn"))}</button>`;
     return;
   }
   const anySeen = state.room.members.some((m) => m.id !== state.me && m.seen?.length);
   if (!anySeen) {
-    box.innerHTML = `<p class="muted">Aquí saldrá lo que tus amigos han visto y puntuado alto en Letterboxd y tú aún no.
-      Las vistas se sincronizan solas al entrar en la sala; para el historial completo, cada uno puede importar su export ZIP (panel de la izquierda).</p>`;
+    box.innerHTML = `<p class="muted">${esc(t("foryou.empty"))}</p>`;
     return;
   }
   const recs = recommendationsFor(state.me);
@@ -818,30 +955,53 @@ function renderForYou() {
   const discover = recs.filter((r) => !r.inWatchlist && pass(r)).slice(0, 24);
   queueMeta([...inWl, ...discover]);
   queueWhere([...inWl, ...discover]);
-  state.forYou = [...inWl, ...discover].map((r) => ({ ...r, why: `Recomendada por ${r.fans.map((x) => memberName(x.id)).join(", ")}` }));
-  // la línea "👁 quién la vio y su nota" ya explica por qué se recomienda
+  state.forYou = [...inWl, ...discover].map((r) => ({ ...r, why: t("foryou.why", { names: listFmt(r.fans.map((x) => memberName(x.id))) }) }));
   const cards = (list) => list.map((r) => cardHtml(decorate(aggregate().find((f) => f.k === r.k) || { k: r.k, s: r.s, n: r.n, y: r.y, who: [] }), n)).join("");
   const pushes = pushesFrom(state.me);
   box.innerHTML = `
-    ${inWl.length ? `<h3 class="section">📌 Ya la tenías apuntada y a tus amigos les encantó</h3><div class="grid">${cards(inWl)}</div>` : ""}
-    ${discover.length ? `<h3 class="section">✨ Descubre: lo mejor que han visto tus amigos</h3><div class="grid">${cards(discover)}</div>` : ""}
-    ${!inWl.length && !discover.length ? `<p class="muted">Nada nuevo con estos filtros. ¡Ya has visto todo lo que les gusta!</p>` : ""}
-    ${pushes.length ? `<h3 class="section">📤 Para recomendar a tus amigos</h3>
-      <p class="muted small">Te encantaron, las tienen en su watchlist y aún no las han visto. Mándaselas:</p>
+    ${inWl.length ? `<h3 class="section">${esc(t("foryou.inWl"))}</h3><div class="grid">${cards(inWl)}</div>` : ""}
+    ${discover.length ? `<h3 class="section">${esc(t("foryou.discover"))}</h3><div class="grid">${cards(discover)}</div>` : ""}
+    ${!inWl.length && !discover.length ? `<p class="muted">${esc(t("foryou.nothing"))}</p>` : ""}
+    ${pushes.length ? `<h3 class="section">${esc(t("foryou.push"))}</h3>
+      <p class="muted small">${esc(t("foryou.pushHelp"))}</p>
       ${pushes.map(({ friend, films }) => `<div class="push"><b>${esc(friend.name)}</b>${films.map((f) =>
         `<button class="pill share" data-share="${esc(f.k)}" data-to="${esc(friend.name)}" data-r="${f.r || ""}">${esc(f.n)} ${f.r ? stars(f.r) : "❤"} 📤</button>`).join("")}</div>`).join("")}` : ""}`;
 }
 
-// ---------- compartir una recomendación ----------
+// ---------- compartir ----------
+const isTouch = () => matchMedia("(pointer: coarse)").matches;
+
+async function shareText(text, url = "") {
+  if (navigator.share && isTouch()) {
+    try { await navigator.share(url ? { text, url } : { text }); } catch { /* cancelado */ }
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(url ? `${text} ${url}` : text);
+    toast(t("share.copied"));
+  } catch { prompt(t("share.copyPrompt"), url || text); }
+}
+
 async function shareFilm(f, { to = "", rating = null } = {}) {
   const meta = metaCache.get(f.k);
   const url = filmUrl({ ...f, s: f.s || meta?.s });
   const me = memberName(state.me);
-  const text = `🎬 ${to ? to + ", te" : "Te"} recomiendo «${f.n}»${f.y ? ` (${f.y})` : ""}${rating ? ` — le di ${stars(rating)}` : ""}${meta?.r ? ` · ${fmtRuntime(meta.r)}` : ""}\n${url}${me ? `\n— ${me}, vía CineMatch` : ""}`;
-  if (navigator.share && matchMedia("(pointer: coarse)").matches) {
-    try { await navigator.share({ text }); return; } catch { return; }
+  const text = t("share.film", { to, title: f.n, year: f.y ? ` (${f.y})` : "", rating: rating ? stars(rating) : "", runtime: meta?.r ? fmtRuntime(meta.r) : "" }) +
+    `\n${url}` + (me ? `\n— ${me}, ${t("share.via", { brand: BRAND })}` : "");
+  if (navigator.share && isTouch()) {
+    try { await navigator.share({ text }); } catch { /* cancelado */ }
+    return;
   }
   window.open("https://wa.me/?text=" + encodeURIComponent(text), "_blank", "noopener");
+}
+
+function inviteFriends() {
+  const url = location.origin + "/r/" + state.room.id;
+  if (navigator.share && isTouch()) {
+    navigator.share({ title: state.room.name, text: t("share.invite", { room: state.room.name, brand: BRAND }), url }).catch(() => {});
+    return;
+  }
+  navigator.clipboard.writeText(url).then(() => toast(t("share.linkCopied")), () => prompt(t("share.copyPrompt"), url));
 }
 
 function pickSeeds(perMember) {
@@ -859,9 +1019,9 @@ function pickSeeds(perMember) {
 async function similarIdeas() {
   const room = state.room;
   const members = room.members.filter((m) => m.films.length);
-  if (!members.length) return toast("Primero añade a alguien a la sala.", true);
+  if (!members.length) return toast(t("ideas.needMembers"), true);
   const status = $("#ideas-status");
-  status.textContent = "Buscando películas parecidas a lo que cada uno quiere ver…";
+  status.textContent = t("ideas.searching");
 
   const perMember = Math.max(4, Math.floor(40 / members.length));
   const seeds = pickSeeds(perMember);
@@ -884,40 +1044,38 @@ async function similarIdeas() {
     }
   }
   // las que ya están en la lista de todos no son ideas nuevas: ya salen en "En común"
-  for (const [k, c] of cands) if ((owners.get(k)?.size || 0) >= members.length) cands.delete(k);
+  for (const [k] of cands) if ((owners.get(k)?.size || 0) >= members.length) cands.delete(k);
   // quien ya la tiene en su watchlist también cuenta como "le encaja"
   for (const c of cands.values()) {
     c.has = owners.get(c.k) || new Set();
     c.score = new Set([...c.fans, ...c.has]).size * 10 + c.from.length + c.has.size * 3;
   }
   let ranked = [...cands.values()].sort((a, b) => b.score - a.score).slice(0, 30);
-  if (!ranked.length) { status.textContent = "No he encontrado nada parecido. Prueba otra vez o con la IA."; return; }
+  if (!ranked.length) { status.textContent = t("ideas.noneSimilar"); return; }
 
-  status.textContent = "Comprobando duración y nota de las candidatas…";
+  status.textContent = t("ideas.checking");
   await ensureMeta(ranked);
-  if (platformFilterOn()) { status.textContent = "Mirando en qué plataformas están…"; await ensureWhere(ranked); }
+  if (platformFilterOn()) { status.textContent = t("ideas.checkingPlatforms"); await ensureWhere(ranked); }
   else queueWhere(ranked);
   ranked = ranked.filter((c) => passesMetaFilters(c.k) === true).slice(0, 12);
 
   state.ideas = ranked.map((c) => {
     const parts = c.from.map((f) => `${f.n} (${memberName(f.owner)})`);
     const has = [...c.has].map(memberName).filter(Boolean);
-    let why = parts.length ? `Parecida a ${parts.join(", ")}.` : "";
-    if (has.length) why += ` Ya está en la watchlist de ${has.join(", ")}.`;
+    let why = parts.length ? t("ideas.likeThese", { films: parts.join(", ") }) : "";
+    if (has.length) why += " " + t("ideas.alreadyIn", { names: listFmt(has) });
     return { k: c.k, s: metaCache.get(c.k)?.s || c.s, n: c.n, y: c.y, why: why.trim() };
   });
   state.ideas.forEach((i) => state.ideasSeen.add(i.k));
-  status.textContent = state.ideas.length
-    ? "Ideas basadas en las «películas similares» de Letterboxd. Pulsa otra vez para otra tanda."
-    : "Ninguna candidata pasa los filtros de duración/género/nota. Prueba a relajarlos o pulsa otra vez.";
+  status.textContent = state.ideas.length ? t("ideas.similarDone") : t("ideas.noneFilters");
   renderIdeas();
 }
 
 async function aiIdeas() {
   const status = $("#ideas-status");
-  status.textContent = "La IA está pensando (puede tardar unos segundos)…";
+  status.textContent = t("ideas.aiThinking");
   try {
-    const { recs } = await api(`/rooms/${state.room.id}/ai`, {
+    const { recs } = await roomApi("/ai", {
       method: "POST",
       body: {
         mood: $("#mood").value,
@@ -927,7 +1085,7 @@ async function aiIdeas() {
       },
     });
     const items = recs.map((r) => ({ k: filmKey(r.title, r.year), n: r.title, y: r.year, why: r.reason }));
-    status.textContent = "Comprobando que existen en Letterboxd…";
+    status.textContent = t("ideas.aiChecking");
     await ensureMeta(items);
     if (platformFilterOn()) await ensureWhere(items); else queueWhere(items);
     // Solo las que existen de verdad (la IA a veces se inventa cosas) y pasan los filtros
@@ -935,9 +1093,7 @@ async function aiIdeas() {
     state.ideas = ok.map((i) => ({ ...i, s: metaCache.get(i.k).s, n: metaCache.get(i.k).n || i.n }));
     state.ideas.forEach((i) => state.ideasSeen.add(i.k));
     const dropped = items.length - ok.length;
-    status.textContent = ok.length
-      ? `✨ Ideas de la IA${dropped ? ` (${dropped} descartadas por no existir o no cumplir los filtros)` : ""}. Pulsa otra vez para más.`
-      : "La IA no ha dado ninguna que cumpla los filtros. Prueba otra vez o relaja la duración.";
+    status.textContent = ok.length ? t("ideas.aiDone", { dropped }) : t("ideas.aiNone");
     renderIdeas();
   } catch (e) {
     status.textContent = e.message;
@@ -949,71 +1105,75 @@ async function openFilm(k, kicker = "", again = false) {
   const idea = [...state.ideas, ...(state.forYou || [])].find((i) => i.k === k);
   const base = findFilm(k);
   if (!base) return;
-  const f = decorate(base);
   const d = $("#film-dialog");
   $("#fd-kicker").textContent = kicker;
-  $("#fd-title").textContent = f.n + (f.y ? ` (${f.y})` : "");
-  $("#fd-poster").src = posterUrl(f);
+  $("#fd-title").textContent = base.n + (base.y ? ` (${base.y})` : "");
+  $("#fd-poster").src = posterUrl(base);
   $("#fd-similar").innerHTML = "";
   $("#fd-title").dataset.k = k;
   const fill = () => {
+    if ($("#fd-title").dataset.k !== k) return;
+    const f = decorate(findFilm(k) || base);
     $("#fd-where").innerHTML = metaCache.get(k) === null ? "" : whereSectionHtml(k);
     const m = metaCache.get(k);
     const bits = [];
-    if (m?.d?.length) bits.push("Dirigida por " + m.d.join(", "));
+    if (m?.d?.length) bits.push(t("film.directedBy", { names: m.d.join(", ") }));
     if (m?.r) bits.push(fmtRuntime(m.r));
-    if (m?.rt) bits.push(`★ ${m.rt.toFixed(2)} en Letterboxd`);
-    $("#fd-meta").innerHTML = (bits.length ? esc(bits.join(" · ")) : metaCache.has(k) ? "" : "Cargando ficha…") +
-      (m?.g?.length ? "<br>" + m.g.map((g) => `<span class="pill">${esc(genreEs(g))}</span>`).join("") : "");
+    if (m?.rt) bits.push(t("film.lbRating", { r: m.rt.toFixed(2) }));
+    $("#fd-meta").innerHTML = (bits.length ? esc(bits.join(" · ")) : metaCache.has(k) ? "" : esc(t("film.loading"))) +
+      (m?.g?.length ? "<br>" + m.g.map((g) => `<span class="pill">${esc(genreName(g))}</span>`).join("") : "");
     const who = f.who.map(memberName).filter(Boolean);
     const votes = f.votes.map(memberName).filter(Boolean);
     const vetoes = f.vetoes.map(memberName).filter(Boolean);
     $("#fd-who").innerHTML = [
-      who.length ? `👀 La quieren ver: <b>${esc(who.join(", "))}</b>` : idea ? `💡 ${esc(idea.why)}` : "",
-      votes.length ? `★ Votos: ${esc(votes.join(", "))}` : "",
-      vetoes.length ? `👎 Vetada por: ${esc(vetoes.join(", "))}` : "",
-      f.seenBy.length ? `👁 Ya la ${f.seenBy.length > 1 ? "han" : "ha"} visto: ${fanLine(f.seenBy)}` : "",
-      f.watched ? "✓ Ya la habéis visto" : "",
+      who.length ? `👀 ${esc(t("film.wantIt"))}: <b>${esc(listFmt(who))}</b>` : idea ? `💡 ${esc(idea.why)}` : "",
+      votes.length ? `★ ${esc(t("film.votes"))}: ${esc(listFmt(votes))}` : "",
+      vetoes.length ? `👎 ${esc(t("film.vetoedBy"))}: ${esc(listFmt(vetoes))}` : "",
+      f.seenBy.length ? `👁 ${esc(t("film.seenBy"))}: ${fanLine(f.seenBy)}` : "",
+      f.watched ? esc(t("film.watched")) : "",
     ].filter(Boolean).join("<br>");
     const voted = state.me && f.votes.includes(state.me);
+    const vetoed = state.me && f.vetoes.includes(state.me);
     $("#fd-actions").innerHTML = `
-      <a class="btn ghost" href="${filmUrl({ ...f, s: m?.s || f.s })}" target="_blank" rel="noopener">Ver en Letterboxd ↗</a>
-      <button class="btn ${voted ? "" : "primary"}" data-vote="${esc(k)}">${voted ? "Quitar voto" : "★ Votar"}</button>
-      <button class="btn" data-veto="${esc(k)}">👎 Vetar</button>
-      <button class="btn" data-share="${esc(k)}">📤 Recomendar</button>
-      ${f.watched ? "" : `<button class="btn" data-watched="${esc(k)}" title="Marcarla como vista por el grupo y guardarla en el historial">🍿 La vemos</button>`}
-      ${again ? `<button class="btn accent" id="fd-again">🎲 Otra</button>` : ""}`;
+      <button class="btn ${voted ? "on" : "primary"}" data-vote="${esc(k)}">${esc(t(voted ? "film.unvote" : "film.vote"))}</button>
+      <button class="btn" data-veto="${esc(k)}">${esc(t(vetoed ? "film.unveto" : "film.veto"))}</button>
+      ${f.watched ? "" : `<button class="btn" data-watched="${esc(k)}" title="${esc(t("film.watchTitle"))}">${esc(t("film.watch"))}</button>`}
+      <button class="btn" data-share="${esc(k)}">${esc(t("film.share"))}</button>
+      <a class="btn ghost" href="${filmUrl({ ...f, s: m?.s || f.s })}" target="_blank" rel="noopener">Letterboxd ↗</a>
+      ${again ? `<button class="btn accent" id="fd-again">${esc(t("film.again"))}</button>` : ""}`;
     const sims = m?.sim || [];
     if (sims.length) {
       const owners = new Map(aggregate().map((x) => [x.k, x.who]));
-      $("#fd-similar").innerHTML = `<h4>Parecidas</h4><div class="sim-list">` + sims.map((s) => {
+      $("#fd-similar").innerHTML = `<h4>${esc(t("film.similar"))}</h4><div class="sim-list">` + sims.map((s) => {
         const sk = filmKey(s.n, s.y);
-        const who = (owners.get(sk) || []).map(memberName).filter(Boolean);
+        const sw = (owners.get(sk) || []).map(memberName).filter(Boolean);
         return `<a href="https://letterboxd.com/film/${esc(s.s)}/" target="_blank" rel="noopener" class="sim">
-          <div class="poster"><div class="ph">${esc(s.n)}</div><img loading="lazy" src="/api/poster?slug=${encodeURIComponent(s.s)}" alt="" onerror="this.remove()" onload="this.previousElementSibling && this.previousElementSibling.remove()"></div>
-          <span>${esc(s.n)}</span>${who.length ? `<br><span class="pill green">👀 ${esc(who.join(", "))}</span>` : ""}</a>`;
+          <div class="poster"><div class="ph">${esc(s.n)}</div><img loading="lazy" src="/api/poster?slug=${encodeURIComponent(s.s)}" alt="" onerror="this.remove()" onload="this.classList.add('in');this.previousElementSibling&&this.previousElementSibling.remove()"></div>
+          <span>${esc(s.n)}</span>${sw.length ? `<br><span class="pill green">👀 ${esc(sw.join(", "))}</span>` : ""}</a>`;
       }).join("") + `</div>`;
     }
   };
   fill();
+  d.dataset.fill = "1";
+  d._fill = fill;
   if (!d.open) d.showModal();
-  if (!metaCache.has(k)) { await ensureMeta([f]); if (d.open) fill(); }
-  if (!whereCache.has(k)) { await ensureWhere([f]); if (d.open && $("#fd-title").dataset.k === k) fill(); }
+  if (!metaCache.has(k)) { await ensureMeta([base]); if (d.open) fill(); }
+  if (!whereCache.has(k)) { await ensureWhere([base]); if (d.open) fill(); }
 }
 
 // ---------- acciones ----------
 async function withBusy(btn, fn) {
-  const label = btn.textContent;
+  const label = btn.innerHTML;
   btn.disabled = true;
-  btn.textContent = "Cargando…";
-  try { await fn(); } catch (e) { toast(e.message, true); } finally { btn.disabled = false; btn.textContent = label; }
+  btn.classList.add("busy");
+  try { await fn(); } catch (e) { toast(e.message, true); } finally { btn.disabled = false; btn.classList.remove("busy"); btn.innerHTML = label; }
 }
 
 $("#create-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   await withBusy(e.submitter || $("#create-form button"), async () => {
     const user = $("#create-user").value.trim();
-    const room = await api("/rooms", { method: "POST", body: { name: $("#create-name").value } });
+    const room = await api("/rooms", { method: "POST", body: { name: $("#create-name").value.trim() || t("room.defaultName") } });
     if (user) {
       // te añadimos directamente: un paso menos
       try {
@@ -1023,46 +1183,93 @@ $("#create-form").addEventListener("submit", async (e) => {
       } catch (err) { toast(err.message, true); }
     }
     history.pushState(null, "", `/r/${room.id}`);
-    route();
-
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+    await openRoom(room.id);
+    if (user && state.me) setTimeout(() => toast(t("toast.created")), 400);
   });
 });
 
-$("#join-form").addEventListener("submit", (e) => {
-  e.preventDefault();
-  const v = $("#join-code").value.trim();
-  const id = (v.match(/\/r\/([a-z0-9]+)/i)?.[1] || v).toLowerCase();
-  history.pushState(null, "", `/r/${id}`);
-  route();
-
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
-});
-
-async function addMember(input) {
-  const { room, member } = await api(`/rooms/${state.room.id}/members`, { method: "POST", body: { input } });
+async function addMember(input, { asMe = false } = {}) {
+  const { room, member } = await roomApi("/members", { method: "POST", body: { input } });
   // la primera persona que añades sin haber elegido quién eres, eres tú
-  if (!state.me && (!myUsername() || myUsername() === member.username)) {
+  if (asMe || (!state.me && (!myUsername() || myUsername() === member.username))) {
     state.me = member.id;
     localStorage.setItem("me:" + room.id, member.id);
     setMyUsername(member.username);
   }
+  state.animateNext = true;
   setRoom(room);
-  toast(`${member.name}: ${member.films.length} películas en su watchlist. Sincronizando lo que ha visto…`);
+  return member;
 }
 
-$("#join-banner").addEventListener("click", (e) => {
-  const btn = e.target.closest("#add-me");
-  if (btn) withBusy(btn, () => addMember(myUsername()));
-  if (e.target.closest("#open-zip")) { $("details.csv").open = true; $("#csv-file").click(); }
-  if (e.target.closest("#hide-nudge")) { localStorage.setItem("nudgeZip", "no"); render(); }
+// ---------- 👋 bienvenida: entrar a la sala desde el enlace ----------
+function openWelcome() {
+  const room = state.room;
+  const d = $("#welcome-dialog");
+  const names = room.members.map((m) => m.name);
+  $("#welcome-title").textContent = room.name;
+  $("#welcome-who").innerHTML = names.length
+    ? `<span class="people-avatars">${room.members.slice(0, 5).map((m) => avatarHtml(m, "small")).join("")}</span> ${esc(t(names.length === 1 ? "welcome.whoOne" : "welcome.whoMany", { names: listFmt(names.slice(0, 4)) + (names.length > 4 ? ` +${names.length - 4}` : "") }))}`
+    : esc(t("welcome.first"));
+  const u = myUsername();
+  const known = u && !room.members.some((m) => m.username === u);
+  $("#welcome-quick").innerHTML = known ? `<button class="btn primary big" id="welcome-me">${esc(t("welcome.joinAs", { user: u }))}</button><p class="muted small center">${esc(t("welcome.orOther"))}</p>` : "";
+  $("#welcome-go").classList.toggle("primary", !known);
+  $("#welcome-pick").innerHTML = room.members.length
+    ? `<p class="muted small">${esc(t("welcome.alreadyIn"))}</p><div class="chips">${room.members.map((m) =>
+      `<button class="chip" data-iam="${m.id}">${avatarHtml(m, "tiny")} ${esc(m.name)}</button>`).join("")}</div>`
+    : "";
+  if (!d.open) d.showModal();
+  if (!known && !isTouch()) $("#welcome-user").focus();
+}
+
+function becomeMember(id) {
+  state.me = id;
+  localStorage.setItem("me:" + state.room.id, id);
+  setMyUsername(memberById(id)?.username);
+  $("#welcome-dialog").close();
+  render();
+  toast(t("toast.hello", { name: memberName(id) }));
+}
+
+async function joinFromWelcome(btn, input) {
+  await withBusy(btn, async () => {
+    const member = await addMember(input, { asMe: true });
+    $("#welcome-dialog").close();
+    $("#welcome-user").value = "";
+    toast(t("toast.joined", { name: member.name, n: member.films.length }));
+  });
+}
+
+$("#welcome-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const v = $("#welcome-user").value.trim();
+  if (!v) return $("#welcome-user").focus();
+  joinFromWelcome($("#welcome-go"), v);
 });
+$("#welcome-dialog").addEventListener("click", (e) => {
+  const me = e.target.closest("#welcome-me");
+  if (me) return joinFromWelcome(me, myUsername());
+  const pick = e.target.closest("[data-iam]");
+  if (pick) return becomeMember(pick.dataset.iam);
+  if (e.target.closest("#welcome-skip")) { sessionStorage.setItem("skipWelcome:" + state.room.id, "1"); $("#welcome-dialog").close(); }
+  if (e.target.closest("#welcome-zip")) { $("#welcome-dialog").close(); openPeople(true); }
+});
+
+// ---------- 👥 personas ----------
+function openPeople(zip = false) {
+  renderPeople();
+  $("#csv-details").open = zip;
+  $("#people-dialog").showModal();
+  if (zip) $("#csv-file").focus();
+}
+$("#people-btn").addEventListener("click", () => openPeople());
 
 $("#add-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   await withBusy($("#add-btn"), async () => {
-    await addMember($("#add-input").value);
+    const member = await addMember($("#add-input").value);
     $("#add-input").value = "";
+    toast(t("toast.added", { name: member.name, n: member.films.length }));
   });
 });
 
@@ -1074,37 +1281,35 @@ $("#csv-form").addEventListener("submit", async (e) => {
     const isZip = /\.zip$/i.test(file.name) || file.type.includes("zip");
     const body = isZip ? await readLetterboxdExport(file) : { csv: await file.text() };
     body.name = $("#csv-name").value.trim() || body.name || "";
-    if (!body.username && !body.name) throw new Error("Escribe tu nombre para importar el CSV.");
-    const { room, member } = await api(`/rooms/${state.room.id}/members/csv`, { method: "POST", body });
+    if (!body.username && !body.name) throw new Error(t("people.csvNeedName"));
+    const { room, member } = await roomApi("/members/csv", { method: "POST", body });
     $("#csv-form").reset();
     if (!state.me) { state.me = member.id; localStorage.setItem("me:" + room.id, member.id); setMyUsername(member.username); }
     setRoom(room);
-    toast(`${member.name}: ${member.films.length} en watchlist${member.seen ? ` y ${member.seen.length} vistas con sus notas` : ""} importadas`);
+    toast(t("toast.imported", { name: member.name, n: member.films.length, seen: member.seen?.length || 0 }));
   });
 });
 
-$("#member-list").addEventListener("click", async (e) => {
+$("#people-dialog").addEventListener("click", async (e) => {
+  if (e.target.closest("#open-zip")) { $("#csv-details").open = true; $("#csv-file").click(); return; }
+  if (e.target.closest("#hide-nudge")) { localStorage.setItem("nudgeZip", "no"); renderPeople(); return; }
   const btn = e.target.closest("button");
   if (!btn) return;
-  const rid = state.room.id;
+  if (btn.dataset.iam) { becomeMember(btn.dataset.iam); return; }
   if (btn.dataset.remove) {
-    if (!confirm(`¿Quitar a ${memberName(btn.dataset.remove)} de la sala?`)) return;
-    try { setRoom((await api(`/rooms/${rid}/members/${btn.dataset.remove}`, { method: "DELETE" })).room); } catch (err) { toast(err.message, true); }
+    if (!confirm(t("people.confirmRemove", { name: memberName(btn.dataset.remove) }))) return;
+    try {
+      setRoom((await roomApi(`/members/${btn.dataset.remove}`, { method: "DELETE" })).room);
+    } catch (err) { toast(err.message, true); }
   }
   if (btn.dataset.refresh) {
-    btn.textContent = "…";
+    btn.classList.add("spin");
     try {
-      const { room, member } = await api(`/rooms/${rid}/members/${btn.dataset.refresh}/refresh`, { method: "POST" });
+      const { room, member } = await roomApi(`/members/${btn.dataset.refresh}/refresh`, { method: "POST" });
       setRoom(room);
-      toast(`${member.name} actualizado: ${member.films.length} películas`);
-    } catch (err) { toast(err.message, true); btn.textContent = "⟳"; }
+      toast(t("toast.refreshed", { name: member.name, n: member.films.length }));
+    } catch (err) { toast(err.message, true); btn.classList.remove("spin"); }
   }
-});
-
-$("#whoami").addEventListener("change", (e) => {
-  state.me = e.target.value || null;
-  if (state.me) localStorage.setItem("me:" + state.room.id, state.me); else localStorage.removeItem("me:" + state.room.id);
-  render();
 });
 
 /** Busca una película por clave en la sala, las ideas, "para ti" o lo visto. */
@@ -1121,27 +1326,29 @@ function findFilm(k) {
   return meta ? { k, s: meta.s, n: meta.n, y: meta.y, who: [] } : null;
 }
 
+function needMe() {
+  if (state.me) return true;
+  openWelcome();
+  return false;
+}
+
 async function filmAction(btn) {
-  const rid = state.room.id;
-  const needMe = () => {
-    if (state.me) return true;
-    toast("Primero elige quién eres (panel de la izquierda).", true);
-    $("#whoami").focus();
-    return false;
-  };
   try {
     if (btn.dataset.vote) {
-      if (!needMe()) return;
-      setRoom((await api(`/rooms/${rid}/votes`, { method: "POST", body: { film: btn.dataset.vote, voter: state.me } })).room);
+      if (!needMe()) return true;
+      const k = btn.dataset.vote;
+      const was = state.room.votes[k]?.includes(state.me);
+      if (!was) { state.justVoted = k; if (navigator.vibrate) navigator.vibrate(12); }
+      setRoom((await roomApi("/votes", { method: "POST", body: { film: k, voter: state.me } })).room);
     } else if (btn.dataset.veto) {
-      if (!needMe()) return;
-      setRoom((await api(`/rooms/${rid}/vetoes`, { method: "POST", body: { film: btn.dataset.veto, voter: state.me } })).room);
+      if (!needMe()) return true;
+      setRoom((await roomApi("/vetoes", { method: "POST", body: { film: btn.dataset.veto, voter: state.me } })).room);
     } else if (btn.dataset.watched) {
       const f = findFilm(btn.dataset.watched);
       const info = f && { n: f.n, y: f.y, s: f.s || metaCache.get(f.k)?.s };
       const wasWatched = state.room.watched.includes(btn.dataset.watched);
-      setRoom((await api(`/rooms/${rid}/watched`, { method: "POST", body: { film: btn.dataset.watched, info } })).room);
-      if (!wasWatched && f) toast(`🍿 ¡A disfrutar de «${f.n}»! Luego registradla en Letterboxd.`);
+      setRoom((await roomApi("/watched", { method: "POST", body: { film: btn.dataset.watched, info } })).room);
+      if (!wasWatched && f) toast(t("toast.enjoy", { title: f.n }));
     } else if (btn.dataset.share) {
       const f = findFilm(btn.dataset.share);
       const mine = memberById(state.me)?.seen?.find((x) => x.k === btn.dataset.share);
@@ -1149,80 +1356,128 @@ async function filmAction(btn) {
       return true;
     } else if (btn.dataset.extra) {
       const idea = [...state.ideas, ...(state.forYou || [])].find((i) => i.k === btn.dataset.extra);
-      if (!idea) return;
-      setRoom((await api(`/rooms/${rid}/extras`, { method: "POST", body: { film: idea, by: state.me } })).room);
+      if (!idea) return true;
+      setRoom((await roomApi("/extras", { method: "POST", body: { film: idea, by: state.me } })).room);
     } else return false;
     return true;
   } catch (err) { toast(err.message, true); return true; }
 }
 
-for (const sel of ["#grid", "#ideas-grid", "#foryou"]) {
+function doAct(act) {
+  if (act === "welcome") openWelcome();
+  if (act === "invite") inviteFriends();
+  if (act === "match") openMatch();
+  if (act === "ideas") { state.mode = "ideas"; state.animateNext = true; render(); }
+  if (act === "lower") { state.min = Math.max(1, state.min - 1); state.animateNext = true; syncFilterControls(); renderFilms(); }
+  if (act === "reset") resetFilters();
+}
+
+for (const sel of ["#grid", "#ideas-grid", "#foryou", "#empty", "#summary"]) {
   $(sel).addEventListener("click", async (e) => {
+    const act = e.target.closest("[data-act]");
+    if (act) return doAct(act.dataset.act);
     const btn = e.target.closest("button");
     if (btn) { await filmAction(btn); return; }
     const poster = e.target.closest("[data-open]");
     if (poster && !e.target.closest("a")) openFilm(poster.dataset.open);
   });
 }
+$("#grid").addEventListener("keydown", (e) => {
+  const poster = e.target.closest("[data-open]");
+  if (poster && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openFilm(poster.dataset.open); }
+});
 
 $("#film-dialog").addEventListener("click", async (e) => {
   const d = $("#film-dialog");
-  if (e.target === d) return d.close(); // clic fuera
-  if (e.target.closest("#film-close")) return d.close();
   if (e.target.closest("#fd-again")) return pickRandom();
   const btn = e.target.closest("button");
-  if (btn && (await filmAction(btn)) && !btn.dataset.share) d.close();
+  if (btn && !btn.dataset.close && (await filmAction(btn)) && !btn.dataset.share && !btn.dataset.vote) d.close();
+  else if (btn?.dataset.vote && d.open) d._fill?.();
 });
 
-$("#empty").addEventListener("click", (e) => {
-  if (e.target.closest("#go-ideas")) { state.mode = "ideas"; render(); }
-});
+// hojas: cerrar con ✕ o tocando fuera
+for (const d of $$("dialog")) {
+  d.addEventListener("click", (e) => {
+    if (e.target === d || e.target.closest("[data-close]")) d.close();
+  });
+}
 
 $("#mode-seg").addEventListener("click", (e) => {
   const b = e.target.closest("button");
-  if (!b) return;
+  if (!b || b.dataset.mode === state.mode) return;
   state.mode = b.dataset.mode;
+  state.animateNext = true;
+  b.scrollIntoView({ inline: "center", block: "nearest", behavior: reduceMotion ? "auto" : "smooth" });
   render();
+  if (state.mode === "ideas" && !state.ideas.length && state.room.members.some((m) => m.films.length)) withBusy($("#similar-btn"), similarIdeas);
 });
-const onFilter = (sel, key, num = false) => $(sel).addEventListener("change", (e) => {
-  state[key] = num ? Number(e.target.value) : e.target.value;
+
+// ---------- filtros ----------
+function syncFilterControls() {
+  const n = state.room?.members.length || 0;
+  $("#min-select").innerHTML = Array.from({ length: Math.max(n, 1) }, (_, i) => i + 1).reverse()
+    .map((v) => `<option value="${v}" ${v === state.min ? "selected" : ""}>${esc(v === n && n > 1 ? t("filters.minAll", { n }) : t("filters.minN", { v, n: n || 1 }))}</option>`).join("");
+  $("#min-field").classList.toggle("hidden", state.mode !== "common" || n < 2);
+  $("#runtime").value = `${state.minRuntime}-${state.maxRuntime}`;
+  $("#min-rating").value = String(state.minRating);
+  $("#sort").value = state.sort;
+  $("#hide-seen").checked = state.hideSeen;
+  $("#show-vetoed").checked = state.showVetoed;
+  syncPlatformControls();
+}
+
+function resetFilters() {
+  Object.assign(state, { maxRuntime: 0, minRuntime: 0, genre: "", minRating: 0, hideSeen: true, showVetoed: false, sort: "match", min: state.room?.members.length || 1 });
+  localStorage.setItem("platforms", JSON.stringify({ ...platformPrefs(), only: false }));
+  state.animateNext = true;
+  syncFilterControls();
   renderFilms();
+}
+
+$("#filters-btn").addEventListener("click", () => {
+  syncFilterControls();
+  $("#filters-apply").textContent = t("filters.apply", { n: state.pickPool.length });
+  $("#filters-dialog").showModal();
 });
-onFilter("#min-select", "min", true);
-onFilter("#max-runtime", "maxRuntime", true);
-onFilter("#min-runtime", "minRuntime", true);
-onFilter("#genre", "genre");
-onFilter("#min-rating", "minRating", true);
-onFilter("#sort", "sort");
-$("#search").addEventListener("input", (e) => { state.search = e.target.value; renderFilms(); });
-$("#hide-watched").addEventListener("change", (e) => { state.hideWatched = e.target.checked; renderFilms(); });
-$("#hide-seen").addEventListener("change", (e) => { state.hideSeen = e.target.checked; renderFilms(); });
+$("#filters-apply").addEventListener("click", () => $("#filters-dialog").close());
+$("#filters-reset").addEventListener("click", resetFilters);
+
+const onFilter = (sel, fn) => $(sel).addEventListener("change", (e) => { fn(e.target); state.animateNext = true; renderFilms(); });
+onFilter("#min-select", (el) => { state.min = Number(el.value); });
+onFilter("#runtime", (el) => { const [a, b] = el.value.split("-").map(Number); state.minRuntime = a; state.maxRuntime = b; });
+onFilter("#genre", (el) => { state.genre = el.value; });
+onFilter("#min-rating", (el) => { state.minRating = Number(el.value); });
+onFilter("#sort", (el) => { state.sort = el.value; });
+onFilter("#hide-seen", (el) => { state.hideSeen = el.checked; });
+onFilter("#show-vetoed", (el) => { state.showVetoed = el.checked; });
+let searchTimer;
+$("#search").addEventListener("input", (e) => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => { state.search = e.target.value; renderFilms(); }, 120);
+});
 
 $("#similar-btn").addEventListener("click", (e) => withBusy(e.currentTarget, similarIdeas));
 $("#ai-btn").addEventListener("click", (e) => withBusy(e.currentTarget, aiIdeas));
-
-$("#share-btn").addEventListener("click", async () => {
-  const url = location.origin + "/r/" + state.room.id;
-  try {
-    if (navigator.share && matchMedia("(pointer: coarse)").matches) await navigator.share({ title: state.room.name, url });
-    else { await navigator.clipboard.writeText(url); toast("Enlace copiado. ¡Pásaselo a tu grupo!"); }
-  } catch { prompt("Copia este enlace:", url); }
-});
+$("#invite-btn").addEventListener("click", inviteFriends);
 
 $("#room-name").addEventListener("click", async () => {
-  const name = prompt("Nuevo nombre de la sala:", state.room.name);
-  if (!name || name === state.room.name) return;
-  try { setRoom(await api(`/rooms/${state.room.id}`, { method: "PATCH", body: { name } })); } catch (err) { toast(err.message, true); }
+  const name = prompt(t("room.renamePrompt"), state.room.name);
+  if (!name || name.trim() === state.room.name) return;
+  try { setRoom((await roomApi("", { method: "PATCH", body: { name: name.trim() } })).room); } catch (err) { toast(err.message, true); }
 });
 
 // ruleta: entre lo que se ve (o las ideas), ponderada por votos
 function pickRandom() {
   const pool = state.mode === "ideas" ? state.ideas.map((i) => decorate({ ...i, who: [] })) : state.pickPool;
-  if (!pool.length) { toast("No hay películas en la lista actual.", true); return; }
+  if (!pool.length) { toast(t("toast.noPool"), true); return; }
   const weights = pool.map((f) => 1 + (f.votes?.length || 0) * 2);
   let r = Math.random() * weights.reduce((a, b) => a + b, 0);
   const f = pool[weights.findIndex((w) => (r -= w) < 0)] || pool[0];
-  openFilm(f.k, "🎲 La elegida es…", true);
+  const d = $("#film-dialog");
+  d.classList.remove("roll");
+  void d.offsetWidth; // reinicia la animación
+  d.classList.add("roll");
+  openFilm(f.k, t("film.chosen"), true);
 }
 $("#random-btn").addEventListener("click", pickRandom);
 
@@ -1247,10 +1502,10 @@ function buildMatchQueue() {
 }
 
 async function openMatch() {
-  if (!state.me) { toast("Primero elige quién eres (panel de la izquierda).", true); $("#whoami").focus(); return; }
+  if (!needMe()) return;
   // datos frescos: así ves quién ya ha dicho que sí
   try {
-    const room = await api(`/rooms/${state.room.id}?since=${state.room.updatedAt}`);
+    const room = await api(`/rooms/${state.room.id}?since=${state.room.updatedAt}`, { have: true });
     if (!room.unchanged) setRoom(room);
   } catch { /* seguimos con lo que hay */ }
   loadSkipped();
@@ -1263,15 +1518,17 @@ function nextMatchCard() {
   match.current = match.queue.shift() || null;
   const card = $("#match-card");
   card.style.transform = "";
-  card.classList.remove("fly-left", "fly-right");
+  card.classList.remove("fly-left", "fly-right", "fly-down", "enter");
   if (!match.current) {
-    card.innerHTML = `<div class="match-empty">🙌 ¡Ya lo has valorado todo!<br><span class="muted small">Cuando el resto termine, las que os gusten a todos saldrán como match. Mira la pestaña «Votadas».</span></div>`;
+    card.innerHTML = `<div class="match-empty">🙌 ${esc(t("match.done"))}<br><span class="muted small">${esc(t("match.doneHelp"))}</span></div>`;
     $("#match-progress").textContent = "";
     return;
   }
-  queueMeta([match.current, ...match.queue.slice(0, 5)]);
-  queueWhere([match.current, ...match.queue.slice(0, 5)]);
+  queueMeta([match.current, ...match.queue.slice(0, 6)]);
+  queueWhere([match.current, ...match.queue.slice(0, 6)]);
   renderMatchCard();
+  void card.offsetWidth;
+  card.classList.add("enter");
 }
 
 function renderMatchCard() {
@@ -1280,67 +1537,95 @@ function renderMatchCard() {
   const n = state.room.members.length;
   const m = metaCache.get(f.k);
   const others = f.votes.filter((id) => id !== state.me).map(memberName).filter(Boolean);
-  $("#match-progress").textContent = `${match.queue.length + 1} por valorar`;
-  $("#match-card").innerHTML = `
-    <div class="poster"><div class="ph">${esc(f.n)}</div><img src="${esc(posterUrl(f))}" alt="" onerror="this.remove()" onload="this.previousElementSibling && this.previousElementSibling.remove()"></div>
+  $("#match-progress").textContent = t("match.left", { n: match.queue.length + 1 });
+  const html = `
+    <div class="poster">${cardPosterHtml(f)}</div>
     <div class="match-info">
       <h3>${esc(f.n)} ${f.y ? `<small class="muted">${f.y}</small>` : ""}</h3>
-      <p class="muted small">${[m?.r && fmtRuntime(m.r), m?.rt && `★ ${m.rt.toFixed(1)}`, (m?.g || []).slice(0, 3).map(genreEs).join(", "), m?.d?.[0]].filter(Boolean).map(esc).join(" · ")}</p>
-      ${f.who.length ? `<p class="small">👀 La quieren ver: ${esc(f.who.map(memberName).join(", "))} ${n > 1 ? `(${f.who.length}/${n})` : ""}</p>` : ""}
-      ${others.length ? `<p class="small yes-already">★ Ya dijeron que sí: ${esc(others.join(", "))}</p>` : ""}
+      <p class="muted small">${[m?.r && fmtRuntime(m.r), m?.rt && `★ ${m.rt.toFixed(1)}`, (m?.g || []).slice(0, 3).map(genreName).join(", "), m?.d?.[0]].filter(Boolean).map(esc).join(" · ")}</p>
+      ${f.who.length ? `<p class="small">👀 ${esc(t("film.wantIt"))}: ${esc(listFmt(f.who.map(memberName).filter(Boolean)))} ${n > 1 ? `(${f.who.length}/${n})` : ""}</p>` : ""}
+      ${others.length ? `<p class="small yes-already">★ ${esc(t("match.alreadyYes"))}: ${esc(listFmt(others))}</p>` : ""}
       ${providersHtml(f.k, 6)}
       ${seenHtml(f)}
-    </div>`;
+    </div>
+    <span class="stamp yes">${esc(t("match.stampYes"))}</span><span class="stamp no">${esc(t("match.stampNo"))}</span>`;
+  const card = $("#match-card");
+  if (card._h !== html) { card.innerHTML = html; card._h = html; }
 }
 
 async function matchAnswer(kind) {
   const f = match.current;
   if (!f) return;
   const card = $("#match-card");
-  card.classList.add(kind === "yes" ? "fly-right" : "fly-left");
-  const rid = state.room.id;
+  card.classList.remove("enter");
+  card.classList.add(kind === "yes" ? "fly-right" : kind === "veto" ? "fly-down" : "fly-left");
+  if (kind === "yes" && navigator.vibrate) navigator.vibrate(15);
+  match.current = null; // evita dobles respuestas
+  setTimeout(() => { if ($("#match-dialog").open) nextMatchCard(); }, reduceMotion ? 0 : 220);
   try {
-    if (kind === "yes") {
-      const { room } = await api(`/rooms/${rid}/votes`, { method: "POST", body: { film: f.k, voter: state.me } });
-      setRoom(room);
-    } else if (kind === "veto") {
-      const { room } = await api(`/rooms/${rid}/vetoes`, { method: "POST", body: { film: f.k, voter: state.me } });
-      setRoom(room);
-    } else {
+    if (kind === "yes") setRoom((await roomApi("/votes", { method: "POST", body: { film: f.k, voter: state.me } })).room);
+    else if (kind === "veto") setRoom((await roomApi("/vetoes", { method: "POST", body: { film: f.k, voter: state.me } })).room);
+    else {
       state.skipped.add(f.k);
       localStorage.setItem(skippedKey(), JSON.stringify([...state.skipped].slice(-2000)));
     }
   } catch (err) { toast(err.message, true); }
-  if ($("#match-dialog").open) setTimeout(nextMatchCard, 180);
+}
+
+function confetti() {
+  if (reduceMotion) return;
+  const box = $("#confetti");
+  const colors = ["#ff5a6e", "#7c6cff", "#2fcf6f", "#f5a524", "#3fb5f0", "#fff"];
+  box.innerHTML = Array.from({ length: 36 }, (_, i) => {
+    const a = (Math.PI * 2 * i) / 36 + Math.random() * 0.3;
+    const d = 140 + Math.random() * 180;
+    return `<i style="--x:${Math.cos(a) * d}px;--y:${Math.sin(a) * d - 120}px;--r:${Math.random() * 720 - 360}deg;background:${colors[i % colors.length]};animation-delay:${Math.random() * 80}ms"></i>`;
+  }).join("");
+  // como "popover" va por encima de la ficha (que es modal)
+  try { if (box.matches(":popover-open")) box.hidePopover(); box.showPopover(); } catch { /* navegador antiguo */ }
+  box.classList.remove("go");
+  void box.offsetWidth;
+  box.classList.add("go");
+  setTimeout(() => { box.classList.remove("go"); box.innerHTML = ""; try { box.hidePopover(); } catch { /* */ } }, 1800);
 }
 
 function showMatch(f) {
   if ($("#match-dialog").open) $("#match-dialog").close();
   $("#film-dialog").classList.add("is-match");
-  openFilm(f.k, "🎉 ¡MATCH! A todos os apetece esta");
+  openFilm(f.k, t("match.itsAMatch"));
+  requestAnimationFrame(confetti);
+  if (navigator.vibrate) navigator.vibrate([20, 60, 20]);
 }
 
 $("#match-btn").addEventListener("click", openMatch);
 $("#match-yes").addEventListener("click", () => matchAnswer("yes"));
 $("#match-no").addEventListener("click", () => matchAnswer("no"));
 $("#match-veto").addEventListener("click", () => matchAnswer("veto"));
-$("#match-close").addEventListener("click", () => $("#match-dialog").close());
-$("#film-dialog").addEventListener("close", () => $("#film-dialog").classList.remove("is-match"));
+$("#film-dialog").addEventListener("close", () => $("#film-dialog").classList.remove("is-match", "roll"));
 document.addEventListener("keydown", (e) => {
   if (!$("#match-dialog").open) return;
   if (e.key === "ArrowRight") matchAnswer("yes");
   if (e.key === "ArrowLeft") matchAnswer("no");
+  if (e.key === "ArrowDown") matchAnswer("veto");
 });
 (() => {
   // deslizar con el dedo o el ratón
   const card = $("#match-card");
   let x0 = null;
-  card.addEventListener("pointerdown", (e) => { x0 = e.clientX; card.setPointerCapture(e.pointerId); card.classList.add("dragging"); });
+  let y0 = null;
+  card.addEventListener("pointerdown", (e) => {
+    if (!match.current) return;
+    x0 = e.clientX; y0 = e.clientY;
+    card.setPointerCapture(e.pointerId);
+    card.classList.add("dragging");
+  });
   card.addEventListener("pointermove", (e) => {
     if (x0 === null) return;
     const dx = e.clientX - x0;
-    card.style.transform = `translateX(${dx}px) rotate(${dx / 20}deg)`;
+    const dy = Math.max(0, e.clientY - y0) * 0.3;
+    card.style.transform = `translate(${dx}px, ${dy}px) rotate(${dx / 18}deg)`;
     card.dataset.hint = dx > 60 ? "yes" : dx < -60 ? "no" : "";
+    card.style.setProperty("--p", Math.min(1, Math.abs(dx) / 110).toFixed(2));
   });
   const end = (e) => {
     if (x0 === null) return;
@@ -1348,6 +1633,7 @@ document.addEventListener("keydown", (e) => {
     x0 = null;
     card.classList.remove("dragging");
     card.dataset.hint = "";
+    card.style.removeProperty("--p");
     if (dx > 100) matchAnswer("yes");
     else if (dx < -100) matchAnswer("no");
     else card.style.transform = "";
@@ -1356,46 +1642,69 @@ document.addEventListener("keydown", (e) => {
   card.addEventListener("pointercancel", end);
 })();
 
-// ---------- selector de plataformas ----------
+// ---------- selector de plataformas y país ----------
 function syncPlatformControls() {
   const p = platformPrefs();
   $("#only-platforms-label").classList.toggle("hidden", !p.ids.length);
   $("#only-platforms").checked = p.only && p.ids.length > 0;
-  $("#platforms-btn").textContent = p.ids.length ? `📺 Plataformas (${p.ids.length})` : "📺 Plataformas";
+  $("#platforms-btn").textContent = p.ids.length ? t("platforms.btnN", { n: p.ids.length, country: country() }) : t("platforms.btn", { country: country() });
+}
+function renderPlatformList(c, ids) {
+  $("#platforms-list").innerHTML = platformsFor(c).map((x) =>
+    `<label class="platform"><input type="checkbox" value="${x.id}" ${ids.includes(x.id) ? "checked" : ""}> ${esc(x.name)}</label>`).join("");
 }
 $("#platforms-btn").addEventListener("click", () => {
   const p = platformPrefs();
-  $("#platforms-list").innerHTML = PLATFORMS.map((x) =>
-    `<label class="platform"><input type="checkbox" value="${x.id}" ${p.ids.includes(x.id) ? "checked" : ""}> ${esc(x.name)}</label>`).join("");
+  $("#country").innerHTML = COUNTRIES.map((c) => `<option value="${c}" ${c === country() ? "selected" : ""}>${esc(countryName(c))}</option>`).join("");
+  renderPlatformList(country(), p.ids);
   $("#platforms-free").checked = p.free;
   $("#platforms-dialog").showModal();
 });
-$("#platforms-close").addEventListener("click", () => $("#platforms-dialog").close());
+$("#country").addEventListener("change", (e) => {
+  const ids = $$("#platforms-list input:checked").map((i) => i.value);
+  renderPlatformList(e.target.value, ids);
+});
 $("#platforms-save").addEventListener("click", () => {
-  const ids = [...document.querySelectorAll("#platforms-list input:checked")].map((i) => i.value);
+  const c = $("#country").value;
+  const ids = $$("#platforms-list input:checked").map((i) => i.value);
+  if (c !== country()) {
+    localStorage.setItem("country", c);
+    whereCache.clear(); whereFailed.clear(); whereQueue = [];
+    persistWhere();
+  }
   localStorage.setItem("platforms", JSON.stringify({ ids, free: $("#platforms-free").checked, only: ids.length > 0 }));
   $("#platforms-dialog").close();
   syncPlatformControls();
-  if (state.room) render();
-  if (ids.length) toast("Mostrando solo lo que podéis ver en vuestras plataformas.");
+  if (state.room) { state.animateNext = true; render(); }
+  if (ids.length) toast(t("toast.platforms"));
 });
 $("#only-platforms").addEventListener("change", (e) => {
   localStorage.setItem("platforms", JSON.stringify({ ...platformPrefs(), only: e.target.checked }));
+  state.animateNext = true;
   if (state.room) renderFilms();
 });
-syncPlatformControls();
+
+// ---------- idioma ----------
+function refreshTexts() {
+  applyI18n();
+  $$(".lang-switch button").forEach((b) => b.classList.toggle("on", b.dataset.lang === lang()));
+  syncPlatformControls();
+  if (state.room) { syncFilterControls(); render(); } else showHome();
+}
+$$(".lang-switch button").forEach((b) => b.addEventListener("click", () => { setLang(b.dataset.lang); refreshTexts(); }));
 
 window.addEventListener("popstate", route);
 document.addEventListener("click", (e) => {
   const a = e.target.closest("a[href^='/']");
   if (a && !e.metaKey && !e.ctrlKey) { e.preventDefault(); history.pushState(null, "", a.getAttribute("href")); route(); }
 });
-document.addEventListener("visibilitychange", async () => {
-  if (!document.hidden && state.room) {
-    try { const room = await api(`/rooms/${state.room.id}?since=${state.room.updatedAt}`); if (!room.unchanged) setRoom(room); } catch {}
-  }
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && state.room) { lastActivity = Date.now(); clearTimeout(pollTimer); poll(); }
 });
 
+applyI18n();
+$$(".lang-switch button").forEach((b) => b.classList.toggle("on", b.dataset.lang === lang()));
+syncPlatformControls();
 route();
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
