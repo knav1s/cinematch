@@ -10,7 +10,8 @@
   },
   // Base de datos de las salas (D1). Wrangler la crea sola en el primer deploy
   // y las tablas se crean solas en la primera petición (src/store.js).
-  "d1_databases": [{ "binding": "DB", "database_name": "watchmatch" }],
+  // (se llama "cinematch" por el nombre original de la app: no cambiarlo o se crearía una base vacía)
+  "d1_databases": [{ "binding": "DB", "database_name": "cinematch" }],
   // Workers AI (cupo gratuito diario) para la función "✨ Ideas con IA".
   "ai": { "binding": "AI" }
 }
