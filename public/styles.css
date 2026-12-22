@@ -81,6 +81,7 @@ input[type="checkbox"] { width: auto; }
 .lead { color: var(--muted); margin: 0 0 26px; font-size: 17px; max-width: 44ch; }
 #create-form { max-width: 420px; margin-bottom: 14px; }
 #create-form input { padding: 14px 16px; }
+.try { margin-bottom: 14px; width: 100%; max-width: 420px; }
 .recent { margin-top: 28px; max-width: 420px; }
 .recent:empty { display: none; }
 .recent p { margin: 0 0 4px; }
@@ -347,6 +348,12 @@ body:not(.in-room) .toast { bottom: 28px; }
   .round { flex: 1; padding: 0 8px; }
   .round.yes { flex: 1.500; }
   .match-dialog > #match-progress ~ p { font-size: 12.5px; }
+}
+
+/* cartel entero en la carta, sobre sí mismo desenfocado */
+@media (max-width: 699px) {
+  .match-card .poster::before { content: ""; position: absolute; inset: -24px; background: var(--p) center / cover; filter: blur(22px) brightness(.6); }
+  .match-card .poster img { object-fit: contain; }
 }
 
 /* ---------- tableta ---------- */

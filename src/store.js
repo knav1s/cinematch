@@ -46,6 +46,11 @@ export class Store {
     return (await this.migrateFromKv(id)) ? this.version(id) : null;
   }
 
+  async roomName(id) {
+    if (!validId(id)) return "";
+    return (await this.db.prepare("SELECT name FROM rooms WHERE id = ?").bind(id).first())?.name || "";
+  }
+
   async exists(id) {
     return !!(await this.db.prepare("SELECT 1 AS x FROM rooms WHERE id = ?").bind(id).first());
   }

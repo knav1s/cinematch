@@ -5,6 +5,7 @@ import {
 import { aiRecommend } from "./ai.js";
 import { Store } from "./store.js";
 import { fetchWhere } from "./where.js";
+import { isPreviewBot, previewTags, withPreview } from "./preview.js";
 
 const MAX_MEMBERS = 12;
 
@@ -466,6 +467,11 @@ export default {
       }
       return res;
     }
-    return env.ASSETS.fetch(request);
+    const page = await env.ASSETS.fetch(request);
+    // el nombre de la sala solo se busca cuando lo pide la vista previa de un chat o red social
+    const roomId = url.pathname.match(/^\/r\/([a-z0-9]+)/)?.[1];
+    let name = "";
+    if (roomId && isPreviewBot(request.headers.get("User-Agent"))) name = await new Store(env).roomName(roomId).catch(() => "");
+    return withPreview(page, previewTags(url, name));
   },
 };

@@ -1,5 +1,6 @@
 import { readLetterboxdExport } from "./zip.js";
 import { t, lang, setLang, applyI18n } from "./i18n.js";
+import { createDemo } from "./demo.js";
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
@@ -77,7 +78,16 @@ function toast(msg, error = false) {
 
 const haveParam = () => (state.room ? state.room.members.filter((m) => m.rev).map((m) => `${m.id}.${m.rev}`).join(",") : "");
 
+let demo = null; // sala de ejemplo: sus peticiones se resuelven en el navegador
+const inDemo = () => state.room?.id === "demo";
+
 async function api(path, opts = {}) {
+  if (/^\/rooms\/demo\b/.test(path)) {
+    demo ||= createDemo(filmKey, { room: t("demo.room"), me: t("demo.me") });
+    const res = demo(path, opts);
+    if (!res) throw new Error(t("demo.no"));
+    return res;
+  }
   let url = "/api" + path;
   if (opts.have) { const h = haveParam(); if (h) url += (url.includes("?") ? "&" : "?") + "have=" + h; }
   const headers = { "X-Lang": lang() };
@@ -91,6 +101,7 @@ async function api(path, opts = {}) {
 const roomApi = (path, opts = {}) => api(`/rooms/${state.room.id}${path}`, { ...opts, have: true });
 
 function rememberRoom(room) {
+  if (room.id === "demo") return;
   const list = JSON.parse(localStorage.getItem("recentRooms") || "[]").filter((r) => r.id !== room.id);
   list.unshift({ id: room.id, name: room.name });
   localStorage.setItem("recentRooms", JSON.stringify(list.slice(0, 8)));
@@ -404,6 +415,7 @@ function passesBasicMeta(k) {
 function route() {
   const m = location.pathname.match(/^\/r\/([a-z0-9]+)/);
   if (m) openRoom(m[1]);
+  else if (location.pathname === "/demo") openRoom("demo");
   else showHome();
 }
 
@@ -434,7 +446,9 @@ async function openRoom(id) {
   $("#invite-btn").classList.remove("hidden");
   document.body.classList.add("in-room");
   if (state.room?.id !== id) { state.room = null; state.min = null; $("#grid").innerHTML = ""; }
-  state.me = localStorage.getItem("me:" + id);
+  state.me = id === "demo" ? "demo-me" : localStorage.getItem("me:" + id);
+  $("#invite-label").dataset.i18n = id === "demo" ? "demo.cta" : "room.invite";
+  applyI18n($("#invite-btn"));
   state.ideas = [];
   state.ideasSeen = new Set();
   state.animateNext = true;
@@ -1018,7 +1032,68 @@ async function shareFilm(f, { to = "", rating = null } = {}) {
   window.open("https://wa.me/?text=" + encodeURIComponent(text), "_blank", "noopener");
 }
 
+const leaveDemo = () => { history.pushState(null, "", "/"); route(); $("#create-user").focus(); };
+
+/** Imagen vertical (historias) con el match. Sin cartel: los de Letterboxd no se pueden copiar a un lienzo. */
+async function matchImage(f) {
+  await document.fonts.load("850 100px Archivo");
+  const W = 1080, H = 1920, c = Object.assign(document.createElement("canvas"), { width: W, height: H });
+  const x = c.getContext("2d");
+  const font = (size, weight = 850, stretch = "expanded") => { x.font = `${weight} ${size}px Archivo`; x.fontStretch = stretch; };
+  x.fillStyle = "#ffd24a"; x.fillRect(0, 0, W, H);
+  // confeti por los bordes, siempre igual para la misma película
+  let seed = [...f.k].reduce((n, ch) => (n * 31 + ch.charCodeAt(0)) >>> 0, 7);
+  const rnd = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32;
+  for (let i = 0; i < 170; i++) {
+    const a = rnd(), b = rnd();
+    const px = a * W, py = b * H;
+    if (px > 90 && px < W - 90 && py > 270) continue;
+    x.save(); x.translate(px, py); x.rotate(a * 9 + b * 5);
+    x.fillStyle = ["#ff4b3e", "#fff4df", "#26070f"][i % 3]; x.fillRect(-13, -20, 26, 40); x.restore();
+  }
+  const disc = (cx, color) => { x.fillStyle = color; x.beginPath(); x.arc(cx, 500, 170, 0, 7); x.fill(); };
+  disc(445, "#ff4b3e"); disc(635, "#26070f");
+  x.save(); x.beginPath(); x.arc(445, 500, 170, 0, 7); x.clip(); disc(635, "#fff4df"); x.restore();
+  x.fillStyle = "#26070f"; x.textAlign = "center"; x.textBaseline = "alphabetic";
+  const fit = (text, max, size, ...rest) => { font(size, ...rest); while (x.measureText(text).width > max && size > 30) font((size -= 4), ...rest); return size; };
+  fit(t("share.imgMatch"), 860, 170); x.fillText(t("share.imgMatch"), W / 2, 850);
+  font(46, 600, "normal"); x.fillText(t("share.imgTonight"), W / 2, 975);
+  // el título, en las líneas que hagan falta
+  let size = 124, lines;
+  do {
+    font(size); lines = [];
+    for (const w of f.n.split(" ")) {
+      const last = lines.at(-1);
+      if (last && x.measureText(last + " " + w).width <= 900) lines[lines.length - 1] = last + " " + w; else lines.push(w);
+    }
+    if (lines.length <= 4 && lines.every((l) => x.measureText(l).width <= 900)) break;
+    size -= 6;
+  } while (size > 44);
+  lines.forEach((l, i) => x.fillText(l, W / 2, 1060 + size * 0.75 + i * size * 1.02));
+  const y = 1060 + size * 0.75 + lines.length * size * 1.02;
+  const m = metaCache.get(f.k), who = listFmt(state.room.members.map((p) => p.name));
+  const facts = [f.y, m?.r && fmtRuntime(m.r)].filter(Boolean).join(" · ");
+  font(46, 600, "normal"); x.fillText(facts, W / 2, y + 10);
+  fit(who, 860, 50, 700, "normal"); x.fillText(who, W / 2, H - 330);
+  font(48); x.fillText(BRAND, W / 2, H - 170);
+  font(34, 600, "normal"); x.fillText(location.host, W / 2, H - 115);
+  return new Promise((ok) => c.toBlob(ok, "image/png"));
+}
+
+async function shareMatch(f) {
+  const file = new File([await matchImage(f)], "watchmatch.png", { type: "image/png" });
+  if (isTouch() && navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file], text: t("share.matchText", { title: f.n }) }); } catch { /* cancelado */ }
+    return;
+  }
+  const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(file), download: file.name });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  toast(t("share.saved"));
+}
+
 function inviteFriends() {
+  if (inDemo()) return leaveDemo();
   const url = location.origin + "/r/" + state.room.id;
   if (navigator.share && isTouch()) {
     navigator.share({ title: state.room.name, text: t("share.invite", { room: state.room.name, brand: BRAND }), url }).catch(() => {});
@@ -1159,7 +1234,10 @@ async function openFilm(k, kicker = "", again = false) {
     ].filter(Boolean).join("");
     const voted = state.me && f.votes.includes(state.me);
     const vetoed = state.me && f.vetoes.includes(state.me);
+    const isMatch = $("#film-dialog").classList.contains("is-match");
     $("#fd-actions").innerHTML = `
+      ${isMatch && inDemo() ? `<button class="btn primary" id="fd-create">${esc(t("demo.cta"))}</button>` : ""}
+      ${isMatch ? `<button class="btn ${inDemo() ? "" : "primary"}" id="fd-share-match">${ic("share")} ${esc(t("share.match"))}</button>` : ""}
       <button class="btn ${voted ? "on" : "primary"}" data-vote="${esc(k)}">${ic("heart")} ${esc(t(voted ? "film.unvote" : "film.vote"))}</button>
       <button class="btn" data-veto="${esc(k)}">${ic(vetoed ? "undo" : "ban")} ${esc(t(vetoed ? "film.unveto" : "film.veto"))}</button>
       ${f.watched ? "" : `<button class="btn" data-watched="${esc(k)}" title="${esc(t("film.watchTitle"))}">${ic("play")} ${esc(t("film.watch"))}</button>`}
@@ -1417,6 +1495,8 @@ $("#grid").addEventListener("keydown", (e) => {
 $("#film-dialog").addEventListener("click", async (e) => {
   const d = $("#film-dialog");
   if (e.target.closest("#fd-again")) return pickRandom();
+  if (e.target.closest("#fd-create")) return leaveDemo();
+  if (e.target.closest("#fd-share-match")) return shareMatch(findFilm($("#fd-title").dataset.k)).catch((err) => toast(err.message, true));
   const btn = e.target.closest("button");
   if (btn && !btn.dataset.close && (await filmAction(btn)) && !btn.dataset.share && !btn.dataset.vote) d.close();
   else if (btn?.dataset.vote && d.open) d._fill?.();
@@ -1592,9 +1672,9 @@ function renderMatchCard() {
   const n = state.room.members.length;
   const m = metaCache.get(f.k);
   const others = f.votes.filter((id) => id !== state.me).map(memberName).filter(Boolean);
-  $("#match-progress").textContent = t("match.left", { n: match.queue.length + 1 });
+  $("#match-progress").textContent = inDemo() && !match.started ? t("demo.hello") : t("match.left", { n: match.queue.length + 1 });
   const html = `
-    <div class="poster">${cardPosterHtml(f)}</div>
+    <div class="poster"${m?.p ? ` style="--p:url('${esc(m.p.replace(/['"()\\]/g, (c) => "%" + c.charCodeAt(0).toString(16)))}')"` : ""}>${cardPosterHtml(f)}</div>
     <div class="match-info">
       <h3>${esc(f.n)} ${f.y ? `<small class="muted">${f.y}</small>` : ""}</h3>
       <p class="muted small">${[m?.r && fmtRuntime(m.r), m?.rt && `★ ${m.rt.toFixed(1)}`, (m?.g || []).slice(0, 3).map(genreName).join(", "), m?.d?.[0]].filter(Boolean).map(esc).join(" · ")}</p>
@@ -1616,6 +1696,7 @@ async function matchAnswer(kind) {
   card.classList.add(kind === "yes" ? "fly-right" : kind === "veto" ? "fly-down" : "fly-left");
   if (kind === "yes" && navigator.vibrate) navigator.vibrate(15);
   match.current = null; // evita dobles respuestas
+  match.started = true;
   setTimeout(() => { if ($("#match-dialog").open) nextMatchCard(); }, reduceMotion ? 0 : 220);
   try {
     if (kind === "yes") setRoom((await roomApi("/votes", { method: "POST", body: { film: f.k, voter: state.me } })).room);
