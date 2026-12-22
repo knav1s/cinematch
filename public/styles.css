@@ -290,7 +290,8 @@ dialog h3 { font-size: 22px; margin: 0 44px 18px 0; }
 /* ---------- match ---------- */
 .match-dialog { max-width: 860px; padding: 20px 28px 22px; overflow: hidden; background: var(--bg); }
 .match-dialog #match-progress { margin: 6px 0 16px; font-size: 15px; }
-.match-dialog > p:last-child { margin: 12px 0 0; }
+.match-dialog > #match-progress ~ p { margin: 12px 0 0; }
+#match-list { display: block; margin: 8px auto 0; padding: 6px 12px; }
 .keys { display: none; }
 .match-stage { position: relative; isolation: isolate; }
 .match-stage::before, .match-stage::after { content: ""; position: absolute; inset: 0; border-radius: 18px; background: var(--panel); z-index: -1; transform-origin: bottom; transform: translateY(9px) scale(.97); }
@@ -341,11 +342,11 @@ body:not(.in-room) .toast { bottom: 28px; }
   .match-dialog { width: 100%; max-width: 100%; height: 100dvh; max-height: 100dvh; margin: 0; border-radius: 0; padding: max(14px, env(safe-area-inset-top)) 16px calc(14px + var(--safe-b)); flex-direction: column; }
   .match-dialog[open] { display: flex; }
   .match-stage { margin: auto 0; }
-  .match-card .poster { height: min(52dvh, 132vw); aspect-ratio: auto; }
+  .match-card .poster { height: min(45dvh, 132vw); aspect-ratio: auto; }
   .match-actions { gap: 8px; margin-top: 30px; }
   .round { flex: 1; padding: 0 8px; }
   .round.yes { flex: 1.500; }
-  .match-dialog > p:last-child { font-size: 12.5px; }
+  .match-dialog > #match-progress ~ p { font-size: 12.5px; }
 }
 
 /* ---------- tableta ---------- */

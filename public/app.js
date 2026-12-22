@@ -443,7 +443,9 @@ async function openRoom(id) {
   try {
     setRoom(await api(`/rooms/${id}`));
     startPolling();
+    state.autoMatched = false;
     if (!state.me && !sessionStorage.getItem("skipWelcome:" + id)) openWelcome();
+    else autoMatch();
   } catch (e) {
     toast(e.message, true);
     history.replaceState(null, "", "/");
@@ -541,7 +543,7 @@ async function poll() {
   if (!document.hidden && state.room) {
     try {
       const room = await api(`/rooms/${state.room.id}?since=${state.room.updatedAt}`, { have: true });
-      if (!room.unchanged && room.updatedAt !== state.room?.updatedAt && room.id === state.room?.id) { lastActivity = Date.now(); setRoom(room); }
+      if (!room.unchanged && room.updatedAt !== state.room?.updatedAt && room.id === state.room?.id) { lastActivity = Date.now(); setRoom(room); autoMatch(); }
     } catch { /* silencioso */ }
   }
   schedulePoll();
@@ -1252,6 +1254,7 @@ function becomeMember(id) {
   $("#welcome-dialog").close();
   render();
   toast(t("toast.hello", { name: memberName(id) }));
+  autoMatch();
 }
 
 async function joinFromWelcome(btn, input) {
@@ -1260,6 +1263,7 @@ async function joinFromWelcome(btn, input) {
     $("#welcome-dialog").close();
     $("#welcome-user").value = "";
     toast(t("toast.joined", { name: member.name, n: member.films.length }));
+    autoMatch();
   });
 }
 
@@ -1542,6 +1546,15 @@ function buildMatchQueue() {
     .map((x) => x.f);
 }
 
+/** Al entrar vamos directos al match. Una vez por visita, y solo si ya hay con quién hacerlo. */
+function autoMatch() {
+  if (state.autoMatched || !state.me || !state.room || state.room.members.length < 2 || $("dialog[open]")) return;
+  loadSkipped();
+  if (!buildMatchQueue().length) return;
+  state.autoMatched = true;
+  openMatch();
+}
+
 async function openMatch() {
   if (!needMe()) return;
   // datos frescos: así ves quién ya ha dicho que sí
@@ -1640,6 +1653,7 @@ function showMatch(f) {
 }
 
 $("#match-btn").addEventListener("click", openMatch);
+$("#match-list").addEventListener("click", () => $("#match-dialog").close());
 $("#match-yes").addEventListener("click", () => matchAnswer("yes"));
 $("#match-no").addEventListener("click", () => matchAnswer("no"));
 $("#match-veto").addEventListener("click", () => matchAnswer("veto"));
