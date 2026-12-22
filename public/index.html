@@ -11,20 +11,22 @@
   <meta property="og:image" content="https://watchmatch.raulromangarces.workers.dev/og.jpg">
   <meta property="og:type" content="website">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="theme-color" content="#131217">
+  <meta name="theme-color" content="#1c0a10">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="apple-touch-icon" href="/icon-192.png">
+  <link rel="preload" href="/fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 20.5S3.5 15.6 3.5 9.3A4.7 4.7 0 0 1 12 6.6a4.7 4.7 0 0 1 8.5 2.7c0 6.3-8.5 11.2-8.5 11.2z"/></symbol><symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol><symbol id="i-ban" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M6 6l12 12"/></symbol><symbol id="i-dice" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M8.5 8.5h.01M15.5 8.5h.01M12 12h.01M8.5 15.5h.01M15.5 15.5h.01" stroke-width="2.6"/></symbol><symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3A4 4 0 0 0 13 5.300l-1 1M14 10a4 4 0 0 0-5.700 0l-3 3A4 4 0 0 0 11 18.700l1-1"/></symbol><symbol id="i-filter" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></symbol><symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.500v15l12-7.500z"/></symbol><symbol id="i-share" viewBox="0 0 24 24"><path d="M12 15V4M8 7.500L12 3.500l4 4M5 12v7h14v-7"/></symbol><symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.500 12a7.500 7.500 0 1 1-2.200-5.300L19.500 9M19.500 4v5h-5"/></symbol><symbol id="i-undo" viewBox="0 0 24 24"><path d="M4 9h10a5.500 5.500 0 0 1 0 11H9M8 5L4 9l4 4"/></symbol><symbol id="i-chev" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol><symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.500l4.500 4.500L19 7.500"/></symbol><symbol id="i-out" viewBox="0 0 24 24"><path d="M8 16L17 7M9 7h8v8"/></symbol><symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol><symbol id="i-pencil" viewBox="0 0 24 24"><path d="M5 19l1-4L16 5l3 3L9 18z"/></symbol><symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.500 12S6 5.500 12 5.500 21.500 12 21.500 12 18 18.500 12 18.500 2.500 12 2.500 12z"/><circle cx="12" cy="12" r="2.600"/></symbol></svg>
   <header class="topbar">
     <a href="/" class="brand" aria-label="WatchMatch">
-      <svg class="logo" viewBox="0 0 40 28" aria-hidden="true"><circle cx="14" cy="14" r="11" fill="#ff5a6e"/><circle cx="26" cy="14" r="11" fill="#7c6cff" fill-opacity=".9"/><path d="M20 4.78A11 11 0 0 1 20 23.22A11 11 0 0 1 20 4.78z" fill="#fff"/></svg>
+      <svg class="logo" viewBox="0 0 40 28" aria-hidden="true"><circle cx="14" cy="14" r="11" fill="#ff4b3e"/><circle cx="26" cy="14" r="11" fill="#ffd24a"/><path d="M20 4.78A11 11 0 0 1 20 23.22A11 11 0 0 1 20 4.78z" fill="#fff4df"/></svg>
       <span class="brand-name">WatchMatch</span>
     </a>
     <button id="room-name" class="room-name hidden" data-i18n-title="room.rename"></button>
     <div class="top-actions">
-      <button id="invite-btn" class="btn primary small hidden"><span aria-hidden="true">🔗</span> <span data-i18n="room.invite"></span></button>
+      <button id="invite-btn" class="btn primary small hidden"><svg class="ic" aria-hidden="true"><use href="#i-link"/></svg> <span data-i18n="room.invite"></span></button>
     </div>
   </header>
 
@@ -33,66 +35,78 @@
     <section class="hero">
       <h1 data-i18n="home.title"></h1>
       <p class="lead" data-i18n="home.lead"></p>
-      <ol class="steps">
-        <li><b>1</b><span data-i18n="home.step1"></span></li>
-        <li><b>2</b><span data-i18n="home.step2"></span></li>
-        <li><b>3</b><span data-i18n="home.step3"></span></li>
-      </ol>
       <form id="create-form" class="stack">
-        <input id="create-user" data-i18n-ph="home.userPh" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go">
-        <input id="create-name" data-i18n-ph="home.namePh" maxlength="60">
+        <input id="create-user" data-i18n-ph="home.userPh" data-i18n-label="home.userPh" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go">
+        <input id="create-name" data-i18n-ph="home.namePh" data-i18n-label="home.namePh" maxlength="60">
         <button class="btn primary big" data-i18n="home.create"></button>
       </form>
       <p class="muted small" data-i18n="home.noAccount"></p>
       <div id="recent" class="recent"></div>
     </section>
+    <div class="venn" aria-hidden="true">
+      <div class="disc a"><div class="lens"></div>
+        <ul><li class="vh" data-i18n="home.vennYou"></li><li>Mulholland Drive</li><li>Amélie</li><li>Whiplash</li><li>Ran</li></ul></div>
+      <div class="disc b">
+        <ul><li class="vh" data-i18n="home.vennThem"></li><li>Portrait of a Lady on Fire</li><li>Zodiac</li><li>Aftersun</li><li>Dune</li></ul></div>
+      <ul class="both" id="venn-both"><li>Heat</li><li class="on">Alien</li><li>Her</li></ul>
+    </div>
   </main>
 
   <!-- Sala -->
   <main id="room" class="room hidden">
-    <button id="people-btn" class="people-strip">
-      <span id="people-avatars" class="people-avatars"></span>
-      <span id="people-label" class="people-label"></span>
-      <span class="chev" aria-hidden="true">›</span>
-    </button>
-
-    <nav class="tabs" id="mode-seg">
-      <button data-mode="common" class="active" data-i18n="tab.common"></button>
-      <button data-mode="all" data-i18n="tab.all"></button>
-      <button data-mode="votes" data-i18n="tab.votes"></button>
-      <button data-mode="foryou" data-i18n="tab.foryou"></button>
-      <button data-mode="ideas" data-i18n="tab.ideas"></button>
-    </nav>
-
-    <div class="searchbar">
-      <input id="search" type="search" data-i18n-ph="filters.search" enterkeyhint="search">
-      <button id="filters-btn" class="btn"><span aria-hidden="true">⚙</span> <span data-i18n="filters.button"></span><span id="filters-count" class="count hidden"></span></button>
-    </div>
-
-    <p id="summary" class="summary"></p>
-    <p id="meta-status" class="meta-status hidden"></p>
-
-    <div id="ideas" class="ideas hidden">
-      <p class="muted" data-i18n="ideas.intro"></p>
-      <input id="mood" data-i18n-ph="ideas.moodPh" maxlength="200">
-      <div class="row">
-        <button id="similar-btn" class="btn primary" data-i18n="ideas.similar"></button>
-        <button id="ai-btn" class="btn accent" data-i18n="ideas.ai"></button>
+    <aside class="side">
+      <button id="people-btn" class="people-strip">
+        <span id="people-avatars" class="people-avatars"></span>
+        <span id="people-label" class="people-label"></span>
+        <svg class="ic" aria-hidden="true"><use href="#i-chev"/></svg>
+      </button>
+      <div class="ticket">
+        <div id="fan" class="fan" aria-hidden="true"></div>
+        <p class="ticket-count"><b id="ticket-n"></b> <span id="ticket-text"></span></p>
+        <div class="actionbar">
+          <button id="match-btn" class="btn primary big"><svg class="ic" aria-hidden="true"><use href="#i-heart"/></svg> <span data-i18n="action.match"></span></button>
+          <button id="random-btn" class="btn big" data-i18n-title="action.randomTitle"><svg class="ic" aria-hidden="true"><use href="#i-dice"/></svg> <span data-i18n="action.random"></span></button>
+        </div>
       </div>
-      <p id="ideas-status" class="muted small"></p>
-      <div id="ideas-grid" class="grid"></div>
-    </div>
+      <section class="side-filters" id="side-filters">
+        <header><h2 data-i18n="filters.title"></h2><button class="linkbtn" id="side-reset" data-i18n="filters.reset"></button></header>
+      </section>
+    </aside>
 
-    <div id="foryou" class="ideas plain hidden"></div>
+    <section class="main">
+      <div class="mainbar">
+        <nav class="tabs" id="mode-seg">
+          <button data-mode="common" class="active" data-i18n="tab.common"></button>
+          <button data-mode="all" data-i18n="tab.all"></button>
+          <button data-mode="votes" data-i18n="tab.votes"></button>
+          <button data-mode="foryou" data-i18n="tab.foryou"></button>
+          <button data-mode="ideas" data-i18n="tab.ideas"></button>
+        </nav>
+        <div class="searchbar">
+          <input id="search" type="search" data-i18n-ph="filters.search" data-i18n-label="filters.search" enterkeyhint="search">
+          <button id="filters-btn" class="btn"><svg class="ic" aria-hidden="true"><use href="#i-filter"/></svg> <span data-i18n="filters.button"></span><span id="filters-count" class="count hidden"></span></button>
+        </div>
+      </div>
 
-    <div id="grid" class="grid"></div>
-    <p id="grid-more" class="muted center small"></p>
-    <div id="empty" class="empty hidden"></div>
+      <p id="summary" class="summary"></p>
+      <p id="meta-status" class="meta-status hidden"></p>
 
-    <div class="actionbar">
-      <button id="match-btn" class="btn primary big"><span aria-hidden="true">🔥</span> <span data-i18n="action.match"></span></button>
-      <button id="random-btn" class="btn big" data-i18n-title="action.randomTitle"><span aria-hidden="true">🎲</span> <span data-i18n="action.random"></span></button>
-    </div>
+      <div id="ideas" class="ideas hidden">
+        <p data-i18n="ideas.intro"></p>
+        <div class="ideas-form">
+          <input id="mood" data-i18n-ph="ideas.moodPh" data-i18n-label="ideas.moodPh" maxlength="200">
+          <button id="ai-btn" class="btn" data-i18n="ideas.ai"></button>
+          <button id="similar-btn" class="btn" data-i18n="ideas.similar"></button>
+        </div>
+        <p id="ideas-status" class="muted small"></p>
+        <div id="ideas-grid" class="grid"></div>
+      </div>
+
+      <div id="foryou" class="hidden"></div>
+      <div id="grid" class="grid"></div>
+      <p id="grid-more" class="muted center small"></p>
+      <div id="empty" class="empty hidden"></div>
+    </section>
   </main>
 
   <!-- Bienvenida al abrir un enlace -->
@@ -116,7 +130,7 @@
   <!-- Personas de la sala -->
   <dialog id="people-dialog" class="sheet">
     <div class="sheet-grip" aria-hidden="true"></div>
-    <button class="close" data-close aria-label="Cerrar">✕</button>
+    <button class="close" data-close aria-label="Cerrar"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button>
     <h3 data-i18n="people.title"></h3>
     <ul id="member-list" class="member-list"></ul>
     <div id="zip-nudge" class="nudge hidden"></div>
@@ -140,8 +154,9 @@
   <!-- Filtros -->
   <dialog id="filters-dialog" class="sheet">
     <div class="sheet-grip" aria-hidden="true"></div>
-    <button class="close" data-close aria-label="Cerrar">✕</button>
+    <button class="close" data-close aria-label="Cerrar"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button>
     <h3 data-i18n="filters.title"></h3>
+    <div id="filters-home"><div id="filters-body">
     <label class="field" id="min-field"><span data-i18n="filters.min"></span><select id="min-select"></select></label>
     <label class="field"><span data-i18n="filters.runtime"></span>
       <select id="runtime">
@@ -181,6 +196,7 @@
     <label class="switch" id="only-platforms-label"><input type="checkbox" id="only-platforms"><span data-i18n="filters.onlyPlatforms"></span></label>
     <label class="switch"><input type="checkbox" id="hide-seen" checked><span data-i18n="filters.hideSeen"></span></label>
     <label class="switch"><input type="checkbox" id="show-vetoed"><span data-i18n="filters.showVetoed"></span></label>
+    </div></div>
     <div class="row sheet-foot">
       <button type="button" id="filters-reset" class="btn ghost" data-i18n="filters.reset"></button>
       <button type="button" id="filters-apply" class="btn primary"></button>
@@ -190,38 +206,41 @@
   <!-- Ficha de película -->
   <dialog id="film-dialog" class="sheet">
     <div class="sheet-grip" aria-hidden="true"></div>
-    <button class="close" data-close aria-label="Cerrar">✕</button>
-    <div class="film-detail">
-      <img id="fd-poster" alt="" onerror="this.style.visibility='hidden'" onload="this.style.visibility=''">
+    <button class="close" data-close aria-label="Cerrar"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button>
+    <div class="film-bg" id="fd-bg" aria-hidden="true"></div>
+    <div class="film">
+      <img id="fd-poster" alt="" onerror="this.classList.add('bad')" onload="this.classList.remove('bad')">
       <div class="fd-body">
         <p id="fd-kicker" class="kicker"></p>
         <h2 id="fd-title"></h2>
         <p id="fd-meta" class="muted"></p>
-        <p id="fd-who"></p>
+        <div id="fd-who"></div>
+      </div>
+      <div class="fd-rest">
+        <div class="fd-actions" id="fd-actions"></div>
+        <div id="fd-where"></div>
+        <div id="fd-similar"></div>
       </div>
     </div>
-    <div class="fd-actions" id="fd-actions"></div>
-    <div id="fd-where"></div>
-    <div id="fd-similar"></div>
   </dialog>
 
   <!-- Modo match -->
   <dialog id="match-dialog" class="match-dialog">
-    <button class="close" data-close aria-label="Cerrar">✕</button>
+    <button class="close" data-close aria-label="Cerrar"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button>
     <p class="muted small center" id="match-progress"></p>
     <div class="match-stage"><div id="match-card" class="match-card"></div></div>
     <div class="match-actions">
-      <button class="round no" id="match-no" data-i18n-title="match.no">✕</button>
-      <button class="round veto" id="match-veto" data-i18n-title="match.veto">👎</button>
-      <button class="round yes" id="match-yes" data-i18n-title="match.yes">★</button>
+      <button class="round no" id="match-no" data-i18n-title="match.no"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg><span data-i18n="match.lblNo"></span></button>
+      <button class="round veto" id="match-veto" data-i18n-title="match.veto"><svg class="ic" aria-hidden="true"><use href="#i-ban"/></svg><span data-i18n="match.lblVeto"></span></button>
+      <button class="round yes" id="match-yes" data-i18n-title="match.yes"><svg class="ic" aria-hidden="true"><use href="#i-heart"/></svg><span data-i18n="match.lblYes"></span></button>
     </div>
-    <p class="muted small center" data-i18n="match.help"></p>
+    <p class="muted small center"><span data-i18n="match.help"></span> <span class="keys" data-i18n="match.keys"></span></p>
   </dialog>
 
   <!-- Plataformas -->
   <dialog id="platforms-dialog" class="sheet">
     <div class="sheet-grip" aria-hidden="true"></div>
-    <button class="close" data-close aria-label="Cerrar">✕</button>
+    <button class="close" data-close aria-label="Cerrar"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button>
     <h3 data-i18n="platforms.title"></h3>
     <p class="muted small" data-i18n="platforms.help"></p>
     <label class="field"><span data-i18n="platforms.country"></span><select id="country"></select></label>

@@ -3,9 +3,10 @@ import { t, lang, setLang, applyI18n } from "./i18n.js";
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
-const COLORS = ["#ff5a6e", "#7c6cff", "#2fcf6f", "#f5a524", "#3fb5f0", "#ff7ab6", "#4dd4c4", "#e8d04b", "#ff8a4c", "#8fd14f", "#7aa7ff", "#d9a0ff"];
+const COLORS = ["#ff6a5e", "#ffd24a", "#7fd6c2", "#f39ac1", "#8fb8ff", "#ff7ab6", "#4dd4c4", "#e8d04b", "#ff8a4c", "#8fd14f", "#7aa7ff", "#d9a0ff"];
 const POLL_MS = 15000;
 const POLL_IDLE_MS = 45000;
+const POLL_MATCH_MS = 6000; // haciendo match: que el aviso llegue a todos casi a la vez
 const GRID_LIMIT = 300;
 const BRAND = "WatchMatch";
 
@@ -38,6 +39,9 @@ const myUsername = () => localStorage.getItem("myUsername") || "";
 const setMyUsername = (u) => u && localStorage.setItem("myUsername", u.toLowerCase());
 const stars = (r) => (r ? "★".repeat(Math.floor(r)) + (r % 1 ? "½" : "") : "");
 const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+const ic = (n) => `<svg class="ic" aria-hidden="true"><use href="#i-${n}"/></svg>`;
+const desktop = matchMedia("(min-width: 1000px)");
 
 // ---------- utilidades ----------
 const esc = (s = "") => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -418,7 +422,7 @@ function showHome() {
   if (myUsername() && !$("#create-user").value) $("#create-user").value = myUsername();
   const recent = JSON.parse(localStorage.getItem("recentRooms") || "[]");
   $("#recent").innerHTML = recent.length
-    ? `<p class="muted small">${esc(t("home.recent"))}</p>` + recent.map((r) => `<a href="/r/${esc(r.id)}">${esc(r.name)} <span aria-hidden="true">›</span></a>`).join("")
+    ? `<p class="muted small">${esc(t("home.recent"))}</p>` + recent.map((r) => `<a href="/r/${esc(r.id)}">${esc(r.name)} ${ic("chev")}</a>`).join("")
     : "";
 }
 
@@ -544,7 +548,7 @@ async function poll() {
 }
 function schedulePoll() {
   clearTimeout(pollTimer);
-  pollTimer = setTimeout(poll, Date.now() - lastActivity > 180000 ? POLL_IDLE_MS : POLL_MS);
+  pollTimer = setTimeout(poll, Date.now() - lastActivity > 180000 ? POLL_IDLE_MS : $("#match-dialog").open ? POLL_MATCH_MS : POLL_MS);
 }
 function startPolling() { lastActivity = Date.now(); schedulePoll(); }
 function stopPolling() { clearTimeout(pollTimer); }
@@ -621,7 +625,7 @@ function render() {
   const room = state.room;
   const n = room.members.length;
   document.title = `${room.name} · ${BRAND}`;
-  $("#room-name").innerHTML = `<span>${esc(room.name)}</span><small aria-hidden="true">✎</small>`;
+  $("#room-name").innerHTML = `<span>${esc(room.name)}</span>${ic("pencil")}`;
 
   // tira de personas
   const shown = room.members.slice(0, 6);
@@ -631,6 +635,7 @@ function render() {
   $("#people-label").textContent = !n ? t("people.empty") : n === 1 ? t("people.onlyOne", { name: names[0] }) : listFmt(names);
 
   renderPeople();
+  if (desktop.matches) syncFilterControls();
   $$("#mode-seg button").forEach((b) => b.classList.toggle("active", b.dataset.mode === state.mode));
   $("#ideas").classList.toggle("hidden", state.mode !== "ideas");
   $("#foryou").classList.toggle("hidden", state.mode !== "foryou");
@@ -648,8 +653,8 @@ function renderPeople() {
         <span>${esc(state.syncing.has(m.id) ? t("people.syncing") : m.seen ? t(m.seenComplete ? "people.seen" : "people.seenRecent", { n: m.seen.length }) : m.username ? t("people.seenPending") : "")}</span>
       </div>
       ${m.id !== state.me ? `<button class="iconbtn" data-iam="${m.id}" title="${esc(t("people.iam"))}">${esc(t("people.iamShort"))}</button>` : ""}
-      ${m.source === "letterboxd" ? `<button class="iconbtn" data-refresh="${m.id}" title="${esc(t("people.refresh"))}">⟳</button>` : ""}
-      <button class="iconbtn" data-remove="${m.id}" title="${esc(t("people.remove"))}">✕</button>
+      ${m.source === "letterboxd" ? `<button class="iconbtn" data-refresh="${m.id}" title="${esc(t("people.refresh"))}">${ic("refresh")}</button>` : ""}
+      <button class="iconbtn" data-remove="${m.id}" title="${esc(t("people.remove"))}">${ic("x")}</button>
     </li>`).join("") || `<li class="muted small">${esc(t("people.none"))}</li>`;
 
   // si solo tenemos tus vistas recientes (RSS), te sugerimos el export completo
@@ -690,7 +695,7 @@ function renderAffinity() {
   $("#affinity").innerHTML = `<h4>${esc(t("aff.title"))}</h4>` + pairs.slice(0, 12).map((p) => `
     <div class="pair">
       <div class="pair-head"><span>${esc(p.a.name)} & ${esc(p.b.name)}</span>
-        <span>${p.compat !== null ? `<b title="${esc(t("aff.compatTitle", { n: p.n }))}">🎯 ${p.compat}%</b> · ` : ""}<span class="muted">${esc(t("aff.common", { n: p.common }))}</span></span></div>
+        <span>${p.compat !== null ? `<b title="${esc(t("aff.compatTitle", { n: p.n }))}">${p.compat}%</b> · ` : ""}<span class="muted">${esc(t("aff.common", { n: p.common }))}</span></span></div>
       ${p.compat !== null ? `<div class="bar"><i style="--w:${p.compat}%"></i></div>` : ""}
       ${p.worst && p.worst.diff >= 2 ? `<div class="muted small">${esc(t("aff.divides", { film: p.worst.f.n, a: stars(p.worst.ra), b: stars(p.worst.rb) }))}</div>` : ""}
       ${p.best ? `<div class="muted small">${esc(t("aff.unites", { film: p.best.f.n }))}</div>` : ""}
@@ -710,8 +715,9 @@ function updateGenreOptions(films) {
   for (const f of films) for (const g of metaCache.get(f.k)?.g || []) genres.add(g);
   if (state.genre) genres.add(state.genre);
   const sorted = [...genres].sort((a, b) => genreName(a).localeCompare(genreName(b), lang()));
+  if ($("#genre") === document.activeElement && desktop.matches) return; // no tocar el desplegable abierto
   const html = `<option value="">${esc(t("filters.anyGenre"))}</option>` + sorted.map((g) => `<option value="${esc(g)}" ${g === state.genre ? "selected" : ""}>${esc(genreName(g))}</option>`).join("");
-  if ($("#genre").innerHTML !== html) $("#genre").innerHTML = html;
+  if ($("#genre")._h !== html) { $("#genre").innerHTML = html; $("#genre")._h = html; }
 }
 
 function factsHtml(k) {
@@ -726,8 +732,8 @@ function factsHtml(k) {
 function seenHtml(f) {
   const by = f.seenBy || state.seenIdx.get(f.k) || [];
   if (!by.length) return "";
-  const parts = by.slice(0, 3).map((x) => `${esc(memberName(x.id) || "?")}${x.r ? " " + stars(x.r) : ""}${x.l ? " ❤" : ""}`);
-  return `<div class="seen" title="${esc(t("card.seenTitle"))}">👁 ${parts.join(" · ")}${by.length > 3 ? ` +${by.length - 3}` : ""}</div>`;
+  const parts = by.slice(0, 3).map((x) => `${esc(memberName(x.id) || "?")}${x.r ? " " + stars(x.r) : ""}${x.l ? " ♥" : ""}`);
+  return `<div class="seen" title="${esc(t("card.seenTitle"))}">${ic("eye")} ${parts.join(" · ")}${by.length > 3 ? ` +${by.length - 3}` : ""}</div>`;
 }
 
 /** Póster de tarjeta: solo con la ficha ya cargada (así no gastamos una petición por póster). */
@@ -747,11 +753,11 @@ function cardHtml(f, n, extraBody = "") {
       <div class="poster" data-open="${esc(f.k)}" role="button" tabindex="0" aria-label="${esc(f.n)}">
         ${cardPosterHtml(f)}
         ${n > 1 && f.who.length ? `<span class="badge ${all ? "all" : ""}">${all ? esc(t("card.all")) : `${f.who.length}/${n}`}</span>` : ""}
-        ${f.extra ? `<span class="tag">💡 ${esc(t("card.suggested"))}</span>` : ""}
+        ${f.extra ? `<span class="tag">${esc(t("card.suggested"))}</span>` : ""}
         <div class="actions">
-          <a href="${filmUrl(f)}" target="_blank" rel="noopener" title="${esc(t("card.letterboxd"))}">↗</a>
-          ${f.votes ? `<button data-veto="${esc(f.k)}" title="${esc(t(vetoed ? "card.unveto" : "card.veto"))}">${vetoed ? "↺" : "👎"}</button>
-          <button data-watched="${esc(f.k)}" title="${esc(t(f.watched ? "card.unwatch" : "card.watch"))}">${f.watched ? "↺" : "✓"}</button>` : ""}
+          <a href="${filmUrl(f)}" target="_blank" rel="noopener" title="${esc(t("card.letterboxd"))}">${ic("out")}</a>
+          ${f.votes ? `<button data-veto="${esc(f.k)}" title="${esc(t(vetoed ? "card.unveto" : "card.veto"))}">${ic(vetoed ? "undo" : "ban")}</button>
+          <button data-watched="${esc(f.k)}" title="${esc(t(f.watched ? "card.unwatch" : "card.watch"))}">${ic(f.watched ? "undo" : "check")}</button>` : ""}
         </div>
       </div>
       <div class="title">${esc(f.n)} ${f.y ? `<small>${f.y}</small>` : ""}</div>
@@ -761,7 +767,7 @@ function cardHtml(f, n, extraBody = "") {
       ${extraBody}
       <div class="meta">
         <div class="who">${f.who.map(memberById).filter(Boolean).map((m) => avatarHtml(m, "tiny")).join("")}</div>
-        ${f.votes ? `<button class="vote ${voted ? "on" : ""} ${state.justVoted === f.k ? "pop" : ""}" data-vote="${esc(f.k)}" title="${esc(f.votes.map(memberName).filter(Boolean).join(", ") || t("card.vote"))}" aria-pressed="${voted ? "true" : "false"}">★ ${f.votes.length || ""}</button>` : ""}
+        ${f.votes ? `<button class="vote ${voted ? "on" : ""} ${state.justVoted === f.k ? "pop" : ""}" data-vote="${esc(f.k)}" title="${esc(f.votes.map(memberName).filter(Boolean).join(", ") || t("card.vote"))}" aria-pressed="${voted ? "true" : "false"}">${ic("heart")}${f.votes.length || ""}</button>` : ""}
       </div>
     </article>`;
 }
@@ -817,8 +823,10 @@ function renderFilms() {
   const fc = activeFilterCount();
   $("#filters-count").textContent = fc;
   $("#filters-count").classList.toggle("hidden", !fc);
+  $("#side-reset").classList.toggle("hidden", !fc);
 
   if (!n) {
+    renderTicket();
     $("#summary").innerHTML = "";
     patchGrid($("#grid"), [], false);
     $("#grid-more").textContent = "";
@@ -844,6 +852,8 @@ function renderFilms() {
     return ok === true;
   });
   state.pickPool = list;
+  $("#grid").classList.toggle("same", state.mode === "common" && state.min >= n); // todas son de todos: la etiqueta sobra
+  renderTicket();
 
   const total = aggregate().filter((f) => f.who.length);
   const allCommon = n > 1 ? total.filter((f) => f.who.length === n).length : total.length;
@@ -867,12 +877,12 @@ function renderFilms() {
   if (!list.length) {
     const lower = state.mode === "common" && n > 1 && state.min > 1;
     $("#empty").innerHTML = state.mode === "votes"
-      ? `<p>${esc(t("empty.noVotes"))}</p><button class="btn primary" data-act="match">🔥 ${esc(t("action.match"))}</button>`
+      ? `<p>${esc(t("empty.noVotes"))}</p><button class="btn primary" data-act="match">${ic("heart")} ${esc(t("action.match"))}</button>`
       : `<p>${esc(t(state.mode === "common" && n > 1 ? "empty.noCommon" : "empty.noResults"))}</p>
          <div class="row center-row">
            ${lower ? `<button class="btn" data-act="lower">${esc(t("empty.lower", { n: state.min - 1, total: n }))}</button>` : ""}
            ${fc ? `<button class="btn" data-act="reset">${esc(t("filters.reset"))}</button>` : ""}
-           <button class="btn accent" data-act="ideas">💡 ${esc(t("empty.ideas"))}</button>
+           <button class="btn" data-act="ideas">${esc(t("empty.ideas"))}</button>
          </div>`;
   }
 
@@ -880,6 +890,17 @@ function renderFilms() {
   $("#grid-more").textContent = list.length > GRID_LIMIT ? t("grid.more", { n: list.length - GRID_LIMIT }) : "";
   $("#filters-apply").textContent = t("filters.apply", { n: list.length });
   state.justVoted = null;
+}
+
+/** La entrada amarilla: cuántas te quedan por valorar y las primeras del mazo. */
+function renderTicket() {
+  if (!state.room.members.length) { $("#fan").innerHTML = ""; $("#ticket-n").textContent = ""; $("#ticket-text").textContent = t("welcome.first"); return; }
+  if (state.me) loadSkipped();
+  const queue = buildMatchQueue();
+  $("#ticket-n").textContent = queue.length || "";
+  $("#ticket-text").textContent = queue.length ? t("ticket.left", { n: queue.length }) : t("ticket.done");
+  const html = desktop.matches ? queue.filter((f) => metaCache.get(f.k)?.p).slice(0, 3).map((f) => `<img src="${esc(metaCache.get(f.k).p)}" alt="" onerror="this.remove()">`).join("") : "";
+  if ($("#fan")._h !== html) { $("#fan").innerHTML = html; $("#fan")._h = html; }
 }
 
 // ---------- ideas: cuando no hay (suficiente) en común ----------
@@ -934,7 +955,7 @@ function pushesFrom(meId) {
 }
 
 function fanLine(fans) {
-  return fans.map((x) => `${esc(memberName(x.id))} ${x.r ? stars(x.r) : ""}${x.l ? " ❤" : ""}`).join(" · ");
+  return fans.map((x) => `${esc(memberName(x.id))} ${x.r ? stars(x.r) : ""}${x.l ? " ♥" : ""}`).join(" · ");
 }
 
 function renderForYou() {
@@ -965,7 +986,7 @@ function renderForYou() {
     ${pushes.length ? `<h3 class="section">${esc(t("foryou.push"))}</h3>
       <p class="muted small">${esc(t("foryou.pushHelp"))}</p>
       ${pushes.map(({ friend, films }) => `<div class="push"><b>${esc(friend.name)}</b>${films.map((f) =>
-        `<button class="pill share" data-share="${esc(f.k)}" data-to="${esc(friend.name)}" data-r="${f.r || ""}">${esc(f.n)} ${f.r ? stars(f.r) : "❤"} 📤</button>`).join("")}</div>`).join("")}` : ""}`;
+        `<button class="pill share" data-share="${esc(f.k)}" data-to="${esc(friend.name)}" data-r="${f.r || ""}">${esc(f.n)} ${f.r ? stars(f.r) : "♥"} ${ic("share")}</button>`).join("")}</div>`).join("")}` : ""}`;
 }
 
 // ---------- compartir ----------
@@ -1109,6 +1130,8 @@ async function openFilm(k, kicker = "", again = false) {
   $("#fd-kicker").textContent = kicker;
   $("#fd-title").textContent = base.n + (base.y ? ` (${base.y})` : "");
   $("#fd-poster").src = posterUrl(base);
+  $("#fd-bg").style.backgroundImage = `url("${posterUrl(base).replace(/["\\]/g, "")}")`;
+  d.scrollTop = 0;
   $("#fd-similar").innerHTML = "";
   $("#fd-title").dataset.k = k;
   const fill = () => {
@@ -1126,21 +1149,21 @@ async function openFilm(k, kicker = "", again = false) {
     const votes = f.votes.map(memberName).filter(Boolean);
     const vetoes = f.vetoes.map(memberName).filter(Boolean);
     $("#fd-who").innerHTML = [
-      who.length ? `👀 ${esc(t("film.wantIt"))}: <b>${esc(listFmt(who))}</b>` : idea ? `💡 ${esc(idea.why)}` : "",
-      votes.length ? `★ ${esc(t("film.votes"))}: ${esc(listFmt(votes))}` : "",
-      vetoes.length ? `👎 ${esc(t("film.vetoedBy"))}: ${esc(listFmt(vetoes))}` : "",
-      f.seenBy.length ? `👁 ${esc(t("film.seenBy"))}: ${fanLine(f.seenBy)}` : "",
-      f.watched ? esc(t("film.watched")) : "",
-    ].filter(Boolean).join("<br>");
+      who.length ? `<p>${esc(t("film.wantIt"))}: <b>${esc(listFmt(who))}</b></p>` : idea ? `<p>${esc(idea.why)}</p>` : "",
+      votes.length ? `<p class="yes-already">${ic("heart")} ${esc(t("film.votes"))}: ${esc(listFmt(votes))}</p>` : "",
+      vetoes.length ? `<p>${ic("ban")} ${esc(t("film.vetoedBy"))}: ${esc(listFmt(vetoes))}</p>` : "",
+      f.seenBy.length ? `<p>${ic("eye")} ${esc(t("film.seenBy"))}: ${fanLine(f.seenBy)}</p>` : "",
+      f.watched ? `<p>${ic("check")} ${esc(t("film.watched"))}</p>` : "",
+    ].filter(Boolean).join("");
     const voted = state.me && f.votes.includes(state.me);
     const vetoed = state.me && f.vetoes.includes(state.me);
     $("#fd-actions").innerHTML = `
-      <button class="btn ${voted ? "on" : "primary"}" data-vote="${esc(k)}">${esc(t(voted ? "film.unvote" : "film.vote"))}</button>
-      <button class="btn" data-veto="${esc(k)}">${esc(t(vetoed ? "film.unveto" : "film.veto"))}</button>
-      ${f.watched ? "" : `<button class="btn" data-watched="${esc(k)}" title="${esc(t("film.watchTitle"))}">${esc(t("film.watch"))}</button>`}
-      <button class="btn" data-share="${esc(k)}">${esc(t("film.share"))}</button>
-      <a class="btn ghost" href="${filmUrl({ ...f, s: m?.s || f.s })}" target="_blank" rel="noopener">Letterboxd ↗</a>
-      ${again ? `<button class="btn accent" id="fd-again">${esc(t("film.again"))}</button>` : ""}`;
+      <button class="btn ${voted ? "on" : "primary"}" data-vote="${esc(k)}">${ic("heart")} ${esc(t(voted ? "film.unvote" : "film.vote"))}</button>
+      <button class="btn" data-veto="${esc(k)}">${ic(vetoed ? "undo" : "ban")} ${esc(t(vetoed ? "film.unveto" : "film.veto"))}</button>
+      ${f.watched ? "" : `<button class="btn" data-watched="${esc(k)}" title="${esc(t("film.watchTitle"))}">${ic("play")} ${esc(t("film.watch"))}</button>`}
+      <button class="btn" data-share="${esc(k)}">${ic("share")} ${esc(t("film.share"))}</button>
+      <a class="btn ghost" href="${filmUrl({ ...f, s: m?.s || f.s })}" target="_blank" rel="noopener">Letterboxd ${ic("out")}</a>
+      ${again ? `<button class="btn" id="fd-again">${ic("dice")} ${esc(t("film.again"))}</button>` : ""}`;
     const sims = m?.sim || [];
     if (sims.length) {
       const owners = new Map(aggregate().map((x) => [x.k, x.who]));
@@ -1149,7 +1172,7 @@ async function openFilm(k, kicker = "", again = false) {
         const sw = (owners.get(sk) || []).map(memberName).filter(Boolean);
         return `<a href="https://letterboxd.com/film/${esc(s.s)}/" target="_blank" rel="noopener" class="sim">
           <div class="poster"><div class="ph">${esc(s.n)}</div><img loading="lazy" src="/api/poster?slug=${encodeURIComponent(s.s)}" alt="" onerror="this.remove()" onload="this.classList.add('in');this.previousElementSibling&&this.previousElementSibling.remove()"></div>
-          <span>${esc(s.n)}</span>${sw.length ? `<br><span class="pill green">👀 ${esc(sw.join(", "))}</span>` : ""}</a>`;
+          <span>${esc(s.n)}</span>${sw.length ? `<br><span class="pill green">${esc(sw.join(", "))}</span>` : ""}</a>`;
       }).join("") + `</div>`;
     }
   };
@@ -1415,8 +1438,10 @@ $("#mode-seg").addEventListener("click", (e) => {
 // ---------- filtros ----------
 function syncFilterControls() {
   const n = state.room?.members.length || 0;
-  $("#min-select").innerHTML = Array.from({ length: Math.max(n, 1) }, (_, i) => i + 1).reverse()
+  const minHtml = Array.from({ length: Math.max(n, 1) }, (_, i) => i + 1).reverse()
     .map((v) => `<option value="${v}" ${v === state.min ? "selected" : ""}>${esc(v === n && n > 1 ? t("filters.minAll", { n }) : t("filters.minN", { v, n: n || 1 }))}</option>`).join("");
+  if ($("#min-select")._h !== minHtml) { $("#min-select").innerHTML = minHtml; $("#min-select")._h = minHtml; }
+  $("#min-select").value = String(state.min);
   $("#min-field").classList.toggle("hidden", state.mode !== "common" || n < 2);
   $("#runtime").value = `${state.minRuntime}-${state.maxRuntime}`;
   $("#min-rating").value = String(state.minRating);
@@ -1433,6 +1458,15 @@ function resetFilters() {
   syncFilterControls();
   renderFilms();
 }
+
+/** En ordenador los filtros están siempre a la vista; en móvil, en su hoja. */
+function placeFilters() {
+  $(desktop.matches ? "#side-filters" : "#filters-home").append($("#filters-body"));
+  if (desktop.matches) $("#filters-dialog").close();
+  if (state.room) render();
+}
+desktop.addEventListener("change", placeFilters);
+$("#side-reset").addEventListener("click", resetFilters);
 
 $("#filters-btn").addEventListener("click", () => {
   syncFilterControls();
@@ -1489,6 +1523,13 @@ function loadSkipped() {
   try { state.skipped = new Set(JSON.parse(localStorage.getItem(skippedKey()) || "[]")); } catch { state.skipped = new Set(); }
 }
 
+/** Número estable 0–1 a partir de un texto: toda la sala ve las cartas en el mismo orden. */
+function stableRandom(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) h = Math.imul(h ^ str.charCodeAt(i), 16777619);
+  return (h >>> 0) / 4294967296;
+}
+
 function buildMatchQueue() {
   const pool = state.mode === "ideas" || state.mode === "foryou" || !state.pickPool.length
     ? aggregate().map(decorate).filter((f) => !f.watched && !(state.hideSeen && f.seenBy.length))
@@ -1496,7 +1537,7 @@ function buildMatchQueue() {
   const n = state.room.members.length;
   return pool
     .filter((f) => !f.votes.includes(state.me) && !f.vetoes.length && !state.skipped.has(f.k))
-    .map((f) => ({ f, w: f.who.length * 3 + f.votes.length * 4 + (f.who.length === n ? 5 : 0) + Math.random() * 3 }))
+    .map((f) => ({ f, w: f.who.length * 3 + f.votes.length * 4 + (f.who.length === n ? 5 : 0) + stableRandom(state.room.id + f.k) * 3 }))
     .sort((a, b) => b.w - a.w)
     .map((x) => x.f);
 }
@@ -1511,6 +1552,7 @@ async function openMatch() {
   loadSkipped();
   match.queue = buildMatchQueue();
   $("#match-dialog").showModal();
+  startPolling(); // ahora, con la ventana abierta, para usar el ritmo rápido
   nextMatchCard();
 }
 
@@ -1520,7 +1562,7 @@ function nextMatchCard() {
   card.style.transform = "";
   card.classList.remove("fly-left", "fly-right", "fly-down", "enter");
   if (!match.current) {
-    card.innerHTML = `<div class="match-empty">🙌 ${esc(t("match.done"))}<br><span class="muted small">${esc(t("match.doneHelp"))}</span></div>`;
+    card.innerHTML = `<div class="match-empty">${esc(t("match.done"))}<br><span class="muted small">${esc(t("match.doneHelp"))}</span></div>`;
     $("#match-progress").textContent = "";
     return;
   }
@@ -1543,8 +1585,8 @@ function renderMatchCard() {
     <div class="match-info">
       <h3>${esc(f.n)} ${f.y ? `<small class="muted">${f.y}</small>` : ""}</h3>
       <p class="muted small">${[m?.r && fmtRuntime(m.r), m?.rt && `★ ${m.rt.toFixed(1)}`, (m?.g || []).slice(0, 3).map(genreName).join(", "), m?.d?.[0]].filter(Boolean).map(esc).join(" · ")}</p>
-      ${f.who.length ? `<p class="small">👀 ${esc(t("film.wantIt"))}: ${esc(listFmt(f.who.map(memberName).filter(Boolean)))} ${n > 1 ? `(${f.who.length}/${n})` : ""}</p>` : ""}
-      ${others.length ? `<p class="small yes-already">★ ${esc(t("match.alreadyYes"))}: ${esc(listFmt(others))}</p>` : ""}
+      ${f.who.length ? `<p class="small">${esc(t("film.wantIt"))}: ${esc(listFmt(f.who.map(memberName).filter(Boolean)))} ${n > 1 ? `(${f.who.length}/${n})` : ""}</p>` : ""}
+      ${others.length ? `<p class="small yes-already">${ic("heart")} ${esc(t("match.alreadyYes"))}: ${esc(listFmt(others))}</p>` : ""}
       ${providersHtml(f.k, 6)}
       ${seenHtml(f)}
     </div>
@@ -1575,7 +1617,7 @@ async function matchAnswer(kind) {
 function confetti() {
   if (reduceMotion) return;
   const box = $("#confetti");
-  const colors = ["#ff5a6e", "#7c6cff", "#2fcf6f", "#f5a524", "#3fb5f0", "#fff"];
+  const colors = ["#ffd24a", "#ff4b3e", "#fff4df"];
   box.innerHTML = Array.from({ length: 36 }, (_, i) => {
     const a = (Math.PI * 2 * i) / 36 + Math.random() * 0.3;
     const d = 140 + Math.random() * 180;
@@ -1604,6 +1646,7 @@ $("#match-veto").addEventListener("click", () => matchAnswer("veto"));
 $("#film-dialog").addEventListener("close", () => $("#film-dialog").classList.remove("is-match", "roll"));
 document.addEventListener("keydown", (e) => {
   if (!$("#match-dialog").open) return;
+  lastActivity = Date.now();
   if (e.key === "ArrowRight") matchAnswer("yes");
   if (e.key === "ArrowLeft") matchAnswer("no");
   if (e.key === "ArrowDown") matchAnswer("veto");
@@ -1702,6 +1745,16 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden && state.room) { lastActivity = Date.now(); clearTimeout(pollTimer); poll(); }
 });
 
+// portada: va pasando por las películas que coinciden
+if (!reduceMotion) setInterval(() => {
+  if ($("#home").classList.contains("hidden") || document.hidden) return;
+  const lis = [...$("#venn-both").children];
+  const i = lis.findIndex((x) => x.classList.contains("on"));
+  lis[i].classList.remove("on");
+  lis[(i + 1) % lis.length].classList.add("on");
+}, 2200);
+
+placeFilters();
 applyI18n();
 $$(".lang-switch button").forEach((b) => b.classList.toggle("on", b.dataset.lang === lang()));
 syncPlatformControls();
