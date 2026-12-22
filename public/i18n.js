@@ -458,7 +458,7 @@ const en = {
   "foryou.push": "To recommend to your friends",
   "foryou.pushHelp": "You loved these, they're on their watchlist and they haven't watched them yet. Send them over:",
 
-  "match.lblNo": "Not today",
+  "match.lblNo": "Skip",
   "match.lblVeto": "Veto",
   "match.lblYes": "I'm in",
   "ticket.left": (v) => plural(v.n, "film to rate", "films to rate"),
