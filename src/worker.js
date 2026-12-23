@@ -36,6 +36,8 @@ const EN = [
   [/^La IA no ha devuelto.*/, "The AI returned no suggestions. The free daily quota may be used up; try \"Similar\" instead."],
   [/^Falta la película.*/, "Missing film."],
   [/^Ya hay demasiadas sugerencias.*/, "This room already has too many suggestions."],
+  [/^Escribe tu nombre.*/, "Enter your name."],
+  [/^Ya hay alguien que se llama (.+)\. Si.*/, "Someone called $1 is already here. If that's you, tap your name."],
   [/^Máximo (\d+) personas por sala.*/, "Maximum $1 people per room."],
   [/^El CSV no tiene columna.*/, "That CSV has no 'Name' column. Use watchlist.csv from your Letterboxd export."],
   [/^Demasiadas peticiones.*/, "Too many requests. Wait a moment and try again."],
@@ -352,6 +354,21 @@ async function handleApi(request, env, url) {
         syncedAt: Date.now(),
       });
       await store.saveMember(room.id, member);
+      return roomOut({ member: strip(member) });
+    }
+
+    // POST /api/rooms/:id/members/quick  { name, picks: [claves] }  -> entrar solo con el nombre
+    if (mid === "quick" && method === "POST") {
+      const body = await readBody(request);
+      const name = String(body.name || "").trim().replace(/\s+/g, " ").slice(0, 30);
+      if (!name) return fail("Escribe tu nombre.");
+      if (room.members.some((m) => m.name.toLowerCase() === name.toLowerCase())) {
+        return fail(`Ya hay alguien que se llama ${name}. Si eres tú, toca tu nombre.`, 409);
+      }
+      const member = upsertMember(room, { username: null, name, avatar: null, source: "quick", truncated: false, films: [], syncedAt: Date.now() });
+      await store.saveMember(room.id, member);
+      const picks = Array.isArray(body.picks) ? [...new Set(body.picks.map((k) => String(k).slice(0, 160)))].slice(0, 60) : [];
+      if (picks.length) await store.addVotes(room.id, member.id, picks);
       return roomOut({ member: strip(member) });
     }
 

@@ -1,6 +1,7 @@
 import { readLetterboxdExport } from "./zip.js";
 import { t, lang, setLang, applyI18n } from "./i18n.js";
 import { createDemo } from "./demo.js";
+import { starterFilms } from "./starter.js";
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
@@ -109,6 +110,8 @@ function rememberRoom(room) {
 
 const memberById = (id) => state.room.members.find((m) => m.id === id);
 const memberName = (id) => memberById(id)?.name;
+/** Personas que han traído una lista (Letterboxd o CSV). El resto elige del mazo inicial. */
+const listers = () => state.room.members.filter((m) => m.films.length).length;
 
 function memberColor(id) {
   const idx = state.room.members.findIndex((m) => m.id === id);
@@ -142,6 +145,11 @@ const metaCache = new Map(); // k -> meta | null (null = no encontrada)
 try {
   for (const [k, v] of Object.entries(JSON.parse(localStorage.getItem(META_STORE) || "{}"))) metaCache.set(k, v);
 } catch { /* caché corrupta: se ignora */ }
+
+const STARTERS = starterFilms(filmKey);
+for (const f of STARTERS) if (!metaCache.get(f.k)) metaCache.set(f.k, f.meta);
+const ES_TITLES = new Map(STARTERS.map((f) => [f.k, f.es]));
+const titleOf = (f) => (lang() === "es" && ES_TITLES.get(f.k)) || f.n;
 
 let saveMetaTimer;
 function persistMeta() {
@@ -433,10 +441,87 @@ function showHome() {
   document.title = `${BRAND} · ${t("home.title")}`;
   if (myUsername() && !$("#create-user").value) $("#create-user").value = myUsername();
   const recent = JSON.parse(localStorage.getItem("recentRooms") || "[]");
-  $("#recent").innerHTML = recent.length
-    ? `<p class="muted small">${esc(t("home.recent"))}</p>` + recent.map((r) => `<a href="/r/${esc(r.id)}">${esc(r.name)} ${ic("chev")}</a>`).join("")
-    : "";
+  $("#recent").innerHTML = recent.slice(0, 2).map((r) => `<a href="/r/${esc(r.id)}">${esc(t("home.back", { name: r.name }))} ${ic("chev")}</a>`).join("");
+  renderIntro();
 }
+
+// ---------- portada: deslizar desde el primer segundo ----------
+const INTRO_GOAL = 3;
+let intro = { yes: [], no: [] };
+try { const x = JSON.parse(localStorage.getItem("intro")); if (Array.isArray(x?.yes) && Array.isArray(x?.no)) intro = x; } catch { /* empezamos de cero */ }
+const introDeck = () => { const done = new Set([...intro.yes, ...intro.no]); return STARTERS.filter((f) => !done.has(f.k)); };
+const saveIntro = () => localStorage.setItem("intro", JSON.stringify(intro));
+
+function renderIntro(enter = false) {
+  const [f, a, b] = introDeck();
+  const card = $("#intro-card");
+  card.classList.remove("fly-left", "fly-right", "enter");
+  card.style.transform = "";
+  const img = (x) => (x ? `<img src="${esc(x.meta.p)}" alt="" decoding="async" onerror="this.remove()">` : "");
+  $("#intro-next1").innerHTML = img(a);
+  $("#intro-next2").innerHTML = img(b);
+  card.innerHTML = f
+    ? `<div class="ph">${esc(titleOf(f))}</div>${img(f)}
+       <span class="stamp yes">${esc(t("match.stampYes"))}</span><span class="stamp no">${esc(t("match.stampNo"))}</span>`
+    : `<div class="match-empty">${esc(t("home.deckEnd"))}<br><button class="linkbtn" id="intro-restart">${esc(t("home.restart"))}</button></div>`;
+  $("#intro-info").innerHTML = f ? `<b>${esc(titleOf(f))}</b><span>${f.y} · ${fmtRuntime(f.meta.r)} · ${esc(genreName(f.meta.g[0]))}</span>` : "";
+  $("#home").style.setProperty("--glow", f ? `url("${f.meta.p}")` : "none");
+  $(".intro-actions").classList.toggle("off", !f);
+  const n = intro.yes.length;
+  const left = INTRO_GOAL - n;
+  $("#intro-goal").innerHTML = `<span class="dots" aria-hidden="true">${Array.from({ length: INTRO_GOAL }, (_, i) => `<i class="${i < n ? "on" : ""}"></i>`).join("")}</span>
+    <span>${esc(left <= 0 ? t("home.goalDone", { n }) : n === 0 ? t("home.goal", { n: INTRO_GOAL }) : left === 1 ? t("home.goalOne") : t("home.goalMore", { n: left }))}</span>`;
+  $("#intro-go").classList.toggle("hidden", left > 0);
+  $("#intro-goal").classList.toggle("done", left <= 0);
+  if (enter) { void card.offsetWidth; card.classList.add("enter"); }
+}
+
+let introBusy = false;
+function introAnswer(kind) {
+  const [f] = introDeck();
+  if (!f || introBusy) return;
+  introBusy = true;
+  $("#intro-card").classList.add(kind === "yes" ? "fly-right" : "fly-left");
+  intro[kind].push(f.k);
+  saveIntro();
+  if (kind === "yes" && navigator.vibrate) navigator.vibrate(15);
+  setTimeout(() => { introBusy = false; renderIntro(true); }, reduceMotion ? 0 : 220);
+}
+$("#intro-yes").addEventListener("click", () => introAnswer("yes"));
+$("#intro-no").addEventListener("click", () => introAnswer("no"));
+$("#intro-card").addEventListener("click", (e) => {
+  if (e.target.closest("#intro-restart")) { intro = { yes: [], no: [] }; saveIntro(); renderIntro(true); }
+});
+$("#intro-go").addEventListener("click", () => {
+  $("#start-name").value = localStorage.getItem("myName") || "";
+  $("#start-dialog").showModal();
+  $("#start-name").focus();
+});
+$("#open-lb").addEventListener("click", () => { $("#lb-dialog").showModal(); $("#create-user").focus(); });
+
+/** Entra en una sala solo con el nombre, llevándose lo que ya ha deslizado en la portada. */
+async function joinQuick(roomId, name) {
+  const { member } = await api(`/rooms/${roomId}/members/quick`, { method: "POST", body: { name, picks: intro.yes } });
+  localStorage.setItem("myName", name);
+  localStorage.setItem("me:" + roomId, member.id);
+  localStorage.setItem(`skipped:${roomId}:${member.id}`, JSON.stringify(intro.no));
+  return member;
+}
+
+$("#start-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const name = $("#start-name").value.trim();
+  if (!name) return $("#start-name").focus();
+  await withBusy($("#start-form button"), async () => {
+    const room = await api("/rooms", { method: "POST", body: { name: t("start.room", { name }) } });
+    await joinQuick(room.id, name);
+    history.pushState(null, "", `/r/${room.id}`);
+    await openRoom(room.id);
+    if (state.room) $("#invite-dialog").showModal();
+  });
+});
+$("#invite-send").addEventListener("click", () => inviteFriends());
+$("#invite-later").addEventListener("click", () => { $("#invite-dialog").close(); openMatch(); });
 
 async function openRoom(id) {
   closeDialogs();
@@ -494,7 +579,7 @@ function setRoom(raw) {
   room.history ||= [];
   state.room = room;
   const n = room.members.length;
-  if (state.min === null || prevCount !== n) state.min = Math.max(1, n);
+  if (state.min === null || prevCount !== n) state.min = Math.max(1, listers());
   if (state.me && !room.members.some((m) => m.id === state.me)) state.me = null;
   // si ya estoy en la sala con mi usuario, me reconozco solo
   const mine = myUsername() && room.members.find((m) => m.username === myUsername());
@@ -587,6 +672,10 @@ function aggregate() {
     if (e) e.extra = x;
     else map.set(x.k, { k: x.k, s: x.s, n: x.n, y: x.y, who: [], extra: x });
   }
+  // si alguien ha entrado sin lista, todos eligen también del mazo inicial
+  if (state.room.members.some((m) => !m.films.length)) {
+    for (const f of STARTERS) if (!map.has(f.k)) map.set(f.k, { k: f.k, s: f.s, n: f.n, y: f.y, who: [], starter: true });
+  }
   return [...map.values()];
 }
 
@@ -605,11 +694,11 @@ function decorate(f) {
 function baseList() {
   const q = slugify(state.search.trim());
   let list = aggregate().map(decorate);
-  if (state.mode === "common") list = list.filter((f) => f.who.length >= state.min || f.extra);
+  if (state.mode === "common") list = list.filter((f) => f.who.length >= state.min || f.extra || f.starter);
   if (state.mode === "votes") list = list.filter((f) => f.votes.length);
   if (!state.showVetoed) list = list.filter((f) => !f.vetoes.length);
   if (state.hideSeen) list = list.filter((f) => !f.watched && !f.seenBy.length);
-  if (q) list = list.filter((f) => slugify(f.n).includes(q) || String(f.y || "").includes(q));
+  if (q) list = list.filter((f) => slugify(f.n + " " + titleOf(f)).includes(q) || String(f.y || "").includes(q));
   return list;
 }
 
@@ -631,7 +720,7 @@ function sortList(list) {
 const needsMeta = () => state.maxRuntime || state.minRuntime || state.genre || state.minRating || state.sort === "rating" || state.sort === "short" || platformFilterOn();
 
 function activeFilterCount() {
-  const n = state.room?.members.length || 0;
+  const n = state.room ? listers() : 0;
   return [state.maxRuntime || state.minRuntime, state.genre, state.minRating, platformFilterOn(),
     state.mode === "common" && n > 1 && state.min < n, !state.hideSeen, state.showVetoed].filter(Boolean).length;
 }
@@ -652,7 +741,15 @@ function render() {
 
   renderPeople();
   if (desktop.matches) syncFilterControls();
-  $$("#mode-seg button").forEach((b) => b.classList.toggle("active", b.dataset.mode === state.mode));
+  // cada pestaña aparece cuando tiene algo que enseñar
+  const single = listers() < 2;
+  const hide = { common: single, foryou: !room.members.some((m) => m.id !== state.me && m.seen?.length) };
+  if (hide[state.mode] && state.mode !== "common") state.mode = "common";
+  const active = single && state.mode === "common" ? "all" : state.mode;
+  $$("#mode-seg button").forEach((b) => {
+    b.classList.toggle("active", b.dataset.mode === active);
+    b.classList.toggle("hidden", !!hide[b.dataset.mode]);
+  });
   $("#ideas").classList.toggle("hidden", state.mode !== "ideas");
   $("#foryou").classList.toggle("hidden", state.mode !== "foryou");
   renderFilms();
@@ -665,7 +762,7 @@ function renderPeople() {
       ${avatarHtml(m)}
       <div class="info">
         <b>${esc(m.name)}${m.id === state.me ? ` <span class="pill">${esc(t("people.youTag"))}</span>` : ""}</b>
-        <span>${esc(t("people.wl", { n: m.films.length }))}${m.truncated ? " " + esc(t("people.partial")) : ""} · ${m.source === "csv" ? "CSV" : "@" + esc(m.username)}</span>
+        <span>${m.source === "quick" ? esc(t("people.votesN", { n: Object.values(room.votes).filter((v) => v.includes(m.id)).length })) : esc(t("people.wl", { n: m.films.length }))}${m.truncated ? " " + esc(t("people.partial")) : ""} ${m.source === "quick" ? "" : " · " + (m.username ? "@" + esc(m.username) : "CSV")}</span>
         <span>${esc(state.syncing.has(m.id) ? t("people.syncing") : m.seen ? t(m.seenComplete ? "people.seen" : "people.seenRecent", { n: m.seen.length }) : m.username ? t("people.seenPending") : "")}</span>
       </div>
       ${m.id !== state.me ? `<button class="iconbtn" data-iam="${m.id}" title="${esc(t("people.iam"))}">${esc(t("people.iamShort"))}</button>` : ""}
@@ -675,7 +772,7 @@ function renderPeople() {
 
   // si solo tenemos tus vistas recientes (RSS), te sugerimos el export completo
   const me = memberById(state.me);
-  const partial = me && me.seenSource !== "zip" && me.seenSource !== "films" && localStorage.getItem("nudgeZip") !== "no";
+  const partial = me?.username && me.seenSource !== "zip" && me.seenSource !== "films" && localStorage.getItem("nudgeZip") !== "no";
   $("#zip-nudge").classList.toggle("hidden", !partial);
   if (partial) {
     $("#zip-nudge").innerHTML = `${t("people.nudge")} <div class="row"><button class="btn small" id="open-zip">${esc(t("people.import"))}</button> <button class="btn ghost small" id="hide-nudge">${esc(t("people.notNow"))}</button></div>`;
@@ -763,12 +860,13 @@ function cardPosterHtml(f) {
 function cardHtml(f, n, extraBody = "") {
   const voted = state.me && f.votes?.includes(state.me);
   const vetoed = state.me && f.vetoes?.includes(state.me);
-  const all = n > 1 && f.who.length === n;
+  const lists = listers();
+  const all = lists > 1 && f.who.length === lists;
   return `
     <article class="card ${f.watched ? "watched" : ""} ${f.vetoes?.length ? "vetoed" : ""}" data-k="${esc(f.k)}">
       <div class="poster" data-open="${esc(f.k)}" role="button" tabindex="0" aria-label="${esc(f.n)}">
         ${cardPosterHtml(f)}
-        ${n > 1 && f.who.length ? `<span class="badge ${all ? "all" : ""}">${all ? esc(t("card.all")) : `${f.who.length}/${n}`}</span>` : ""}
+        ${lists > 1 && f.who.length ? `<span class="badge ${all ? "all" : ""}">${all ? esc(t("card.all")) : `${f.who.length}/${lists}`}</span>` : ""}
         ${f.extra ? `<span class="tag">${esc(t("card.suggested"))}</span>` : ""}
         <div class="actions">
           <a href="${filmUrl(f)}" target="_blank" rel="noopener" title="${esc(t("card.letterboxd"))}">${ic("out")}</a>
@@ -776,7 +874,7 @@ function cardHtml(f, n, extraBody = "") {
           <button data-watched="${esc(f.k)}" title="${esc(t(f.watched ? "card.unwatch" : "card.watch"))}">${ic(f.watched ? "undo" : "check")}</button>` : ""}
         </div>
       </div>
-      <div class="title">${esc(f.n)} ${f.y ? `<small>${f.y}</small>` : ""}</div>
+      <div class="title">${esc(titleOf(f))} ${f.y ? `<small>${f.y}</small>` : ""}</div>
       ${factsHtml(f.k)}
       ${providersHtml(f.k)}
       ${seenHtml(f)}
@@ -868,13 +966,14 @@ function renderFilms() {
     return ok === true;
   });
   state.pickPool = list;
-  $("#grid").classList.toggle("same", state.mode === "common" && state.min >= n); // todas son de todos: la etiqueta sobra
+  $("#grid").classList.toggle("same", state.mode === "common" && state.min >= listers()); // todas son de todos: la etiqueta sobra
   renderTicket();
 
   const total = aggregate().filter((f) => f.who.length);
-  const allCommon = n > 1 ? total.filter((f) => f.who.length === n).length : total.length;
-  $("#summary").innerHTML = n > 1
-    ? t("summary.group", { common: allCommon, total: total.length }) + (ideasMode ? "" : " · " + t("summary.showing", { n: list.length }))
+  const allCommon = n > 1 ? total.filter((f) => f.who.length === listers()).length : total.length;
+  $("#summary").innerHTML = listers() < 2 && !ideasMode
+    ? t("summary.simple", { n: list.length }) + (n > 1 ? "" : ` <button class="linkbtn" data-act="invite">${esc(t("summary.inviteCta"))}</button>`)
+    : n > 1 ? t("summary.group", { common: allCommon, total: total.length }) + (ideasMode ? "" : " · " + t("summary.showing", { n: list.length }))
     : `${t("summary.alone", { n: list.length })} <button class="linkbtn" data-act="invite">${esc(t("summary.inviteCta"))}</button>`;
 
   const busy = (metaProgress.total > 0 && metaProgress.done < metaProgress.total) || whereInflight.size > 0;
@@ -891,12 +990,12 @@ function renderFilms() {
 
   $("#empty").classList.toggle("hidden", list.length > 0 || (unknown > 0 && busy));
   if (!list.length) {
-    const lower = state.mode === "common" && n > 1 && state.min > 1;
+    const lower = state.mode === "common" && state.min > 1;
     $("#empty").innerHTML = state.mode === "votes"
       ? `<p>${esc(t("empty.noVotes"))}</p><button class="btn primary" data-act="match">${ic("heart")} ${esc(t("action.match"))}</button>`
       : `<p>${esc(t(state.mode === "common" && n > 1 ? "empty.noCommon" : "empty.noResults"))}</p>
          <div class="row center-row">
-           ${lower ? `<button class="btn" data-act="lower">${esc(t("empty.lower", { n: state.min - 1, total: n }))}</button>` : ""}
+           ${lower ? `<button class="btn" data-act="lower">${esc(t("empty.lower", { n: state.min - 1, total: listers() }))}</button>` : ""}
            ${fc ? `<button class="btn" data-act="reset">${esc(t("filters.reset"))}</button>` : ""}
            <button class="btn" data-act="ideas">${esc(t("empty.ideas"))}</button>
          </div>`;
@@ -1032,7 +1131,7 @@ async function shareFilm(f, { to = "", rating = null } = {}) {
   window.open("https://wa.me/?text=" + encodeURIComponent(text), "_blank", "noopener");
 }
 
-const leaveDemo = () => { history.pushState(null, "", "/"); route(); $("#create-user").focus(); };
+const leaveDemo = () => { history.pushState(null, "", "/"); route(); scrollTo(0, 0); };
 
 /** Imagen vertical (historias) con el match. Sin cartel: los de Letterboxd no se pueden copiar a un lienzo. */
 async function matchImage(f) {
@@ -1062,7 +1161,7 @@ async function matchImage(f) {
   let size = 124, lines;
   do {
     font(size); lines = [];
-    for (const w of f.n.split(" ")) {
+    for (const w of titleOf(f).split(" ")) {
       const last = lines.at(-1);
       if (last && x.measureText(last + " " + w).width <= 900) lines[lines.length - 1] = last + " " + w; else lines.push(w);
     }
@@ -1083,7 +1182,7 @@ async function matchImage(f) {
 async function shareMatch(f) {
   const file = new File([await matchImage(f)], "watchmatch.png", { type: "image/png" });
   if (isTouch() && navigator.canShare?.({ files: [file] })) {
-    try { await navigator.share({ files: [file], text: t("share.matchText", { title: f.n }) }); } catch { /* cancelado */ }
+    try { await navigator.share({ files: [file], text: t("share.matchText", { title: titleOf(f) }) }); } catch { /* cancelado */ }
     return;
   }
   const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(file), download: file.name });
@@ -1205,7 +1304,7 @@ async function openFilm(k, kicker = "", again = false) {
   if (!base) return;
   const d = $("#film-dialog");
   $("#fd-kicker").textContent = kicker;
-  $("#fd-title").textContent = base.n + (base.y ? ` (${base.y})` : "");
+  $("#fd-title").textContent = titleOf(base) + (base.y ? ` (${base.y})` : "");
   $("#fd-poster").src = posterUrl(base);
   $("#fd-bg").style.backgroundImage = `url("${posterUrl(base).replace(/["\\]/g, "")}")`;
   d.scrollTop = 0;
@@ -1237,11 +1336,12 @@ async function openFilm(k, kicker = "", again = false) {
     const isMatch = $("#film-dialog").classList.contains("is-match");
     $("#fd-actions").innerHTML = `
       ${isMatch && inDemo() ? `<button class="btn primary" id="fd-create">${esc(t("demo.cta"))}</button>` : ""}
-      ${isMatch ? `<button class="btn ${inDemo() ? "" : "primary"}" id="fd-share-match">${ic("share")} ${esc(t("share.match"))}</button>` : ""}
-      <button class="btn ${voted ? "on" : "primary"}" data-vote="${esc(k)}">${ic("heart")} ${esc(t(voted ? "film.unvote" : "film.vote"))}</button>
-      <button class="btn" data-veto="${esc(k)}">${ic(vetoed ? "undo" : "ban")} ${esc(t(vetoed ? "film.unveto" : "film.veto"))}</button>
-      ${f.watched ? "" : `<button class="btn" data-watched="${esc(k)}" title="${esc(t("film.watchTitle"))}">${ic("play")} ${esc(t("film.watch"))}</button>`}
-      <button class="btn" data-share="${esc(k)}">${ic("share")} ${esc(t("film.share"))}</button>
+      ${isMatch ? `<button class="btn" id="fd-share-match">${ic("share")} ${esc(t("share.match"))}</button>` : ""}
+      ${isMatch && !f.watched ? `<button class="btn ${inDemo() ? "" : "primary"}" data-watched="${esc(k)}">${ic("play")} ${esc(t("film.watch"))}</button>` : ""}
+      ${isMatch ? "" : `<button class="btn ${voted ? "on" : "primary"}" data-vote="${esc(k)}">${ic("heart")} ${esc(t(voted ? "film.unvote" : "film.vote"))}</button>`}
+      ${isMatch ? "" : `<button class="btn" data-veto="${esc(k)}">${ic(vetoed ? "undo" : "ban")} ${esc(t(vetoed ? "film.unveto" : "film.veto"))}</button>`}
+      ${f.watched || isMatch ? "" : `<button class="btn" data-watched="${esc(k)}" title="${esc(t("film.watchTitle"))}">${ic("play")} ${esc(t("film.watch"))}</button>`}
+      ${isMatch ? "" : `<button class="btn" data-share="${esc(k)}">${ic("share")} ${esc(t("film.share"))}</button>`}
       <a class="btn ghost" href="${filmUrl({ ...f, s: m?.s || f.s })}" target="_blank" rel="noopener">Letterboxd ${ic("out")}</a>
       ${again ? `<button class="btn" id="fd-again">${ic("dice")} ${esc(t("film.again"))}</button>` : ""}`;
     const sims = m?.sim || [];
@@ -1276,7 +1376,8 @@ $("#create-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   await withBusy(e.submitter || $("#create-form button"), async () => {
     const user = $("#create-user").value.trim();
-    const room = await api("/rooms", { method: "POST", body: { name: $("#create-name").value.trim() || t("room.defaultName") } });
+    if (!user) return $("#create-user").focus();
+    const room = await api("/rooms", { method: "POST", body: { name: t("room.defaultName") } });
     if (user) {
       // te añadimos directamente: un paso menos
       try {
@@ -1287,7 +1388,7 @@ $("#create-form").addEventListener("submit", async (e) => {
     }
     history.pushState(null, "", `/r/${room.id}`);
     await openRoom(room.id);
-    if (user && state.me) setTimeout(() => toast(t("toast.created")), 400);
+    if (state.me) $("#invite-dialog").showModal();
   });
 });
 
@@ -1305,6 +1406,20 @@ async function addMember(input, { asMe = false } = {}) {
 }
 
 // ---------- 👋 bienvenida: entrar a la sala desde el enlace ----------
+let welcomeMode = "name";
+function setWelcomeMode(mode) {
+  welcomeMode = mode;
+  const lb = mode === "lb";
+  const input = $("#welcome-user");
+  input.placeholder = t(lb ? "welcome.userPh" : "start.namePh");
+  input.setAttribute("aria-label", input.placeholder);
+  input.autocomplete = lb ? "username" : "given-name";
+  input.autocapitalize = lb ? "off" : "words";
+  input.maxLength = lb ? 200 : 30;
+  input.value = lb ? myUsername() : localStorage.getItem("myName") || "";
+  $("#welcome-mode").textContent = t(lb ? "welcome.useName" : "welcome.useLb");
+}
+
 function openWelcome() {
   const room = state.room;
   const d = $("#welcome-dialog");
@@ -1317,6 +1432,7 @@ function openWelcome() {
   const known = u && !room.members.some((m) => m.username === u);
   $("#welcome-quick").innerHTML = known ? `<button class="btn primary big" id="welcome-me">${esc(t("welcome.joinAs", { user: u }))}</button><p class="muted small center">${esc(t("welcome.orOther"))}</p>` : "";
   $("#welcome-go").classList.toggle("primary", !known);
+  setWelcomeMode("name");
   $("#welcome-pick").innerHTML = room.members.length
     ? `<p class="muted small">${esc(t("welcome.alreadyIn"))}</p><div class="chips">${room.members.map((m) =>
       `<button class="chip" data-iam="${m.id}">${avatarHtml(m, "tiny")} ${esc(m.name)}</button>`).join("")}</div>`
@@ -1349,7 +1465,17 @@ $("#welcome-form").addEventListener("submit", (e) => {
   e.preventDefault();
   const v = $("#welcome-user").value.trim();
   if (!v) return $("#welcome-user").focus();
-  joinFromWelcome($("#welcome-go"), v);
+  if (welcomeMode === "lb") return joinFromWelcome($("#welcome-go"), v);
+  withBusy($("#welcome-go"), async () => {
+    const id = state.room.id;
+    const member = await joinQuick(id, v);
+    state.me = member.id;
+    state.animateNext = true;
+    setRoom(await api(`/rooms/${id}`));
+    $("#welcome-dialog").close();
+    toast(t("toast.hello", { name: v }));
+    autoMatch();
+  });
 });
 $("#welcome-dialog").addEventListener("click", (e) => {
   const me = e.target.closest("#welcome-me");
@@ -1357,7 +1483,7 @@ $("#welcome-dialog").addEventListener("click", (e) => {
   const pick = e.target.closest("[data-iam]");
   if (pick) return becomeMember(pick.dataset.iam);
   if (e.target.closest("#welcome-skip")) { sessionStorage.setItem("skipWelcome:" + state.room.id, "1"); $("#welcome-dialog").close(); }
-  if (e.target.closest("#welcome-zip")) { $("#welcome-dialog").close(); openPeople(true); }
+  if (e.target.closest("#welcome-mode")) { setWelcomeMode(welcomeMode === "lb" ? "name" : "lb"); $("#welcome-user").focus(); }
 });
 
 // ---------- 👥 personas ----------
@@ -1521,7 +1647,7 @@ $("#mode-seg").addEventListener("click", (e) => {
 
 // ---------- filtros ----------
 function syncFilterControls() {
-  const n = state.room?.members.length || 0;
+  const n = state.room ? listers() : 0;
   const minHtml = Array.from({ length: Math.max(n, 1) }, (_, i) => i + 1).reverse()
     .map((v) => `<option value="${v}" ${v === state.min ? "selected" : ""}>${esc(v === n && n > 1 ? t("filters.minAll", { n }) : t("filters.minN", { v, n: n || 1 }))}</option>`).join("");
   if ($("#min-select")._h !== minHtml) { $("#min-select").innerHTML = minHtml; $("#min-select")._h = minHtml; }
@@ -1618,10 +1744,10 @@ function buildMatchQueue() {
   const pool = state.mode === "ideas" || state.mode === "foryou" || !state.pickPool.length
     ? aggregate().map(decorate).filter((f) => !f.watched && !(state.hideSeen && f.seenBy.length))
     : state.pickPool;
-  const n = state.room.members.length;
+  const n = listers();
   return pool
     .filter((f) => !f.votes.includes(state.me) && !f.vetoes.length && !state.skipped.has(f.k))
-    .map((f) => ({ f, w: f.who.length * 3 + f.votes.length * 4 + (f.who.length === n ? 5 : 0) + stableRandom(state.room.id + f.k) * 3 }))
+    .map((f) => ({ f, w: f.who.length * 3 + f.votes.length * 4 + (n > 1 && f.who.length === n ? 5 : 0) + stableRandom(state.room.id + f.k) * 3 }))
     .sort((a, b) => b.w - a.w)
     .map((x) => x.f);
 }
@@ -1669,16 +1795,15 @@ function nextMatchCard() {
 function renderMatchCard() {
   const f = match.current;
   if (!f) return;
-  const n = state.room.members.length;
   const m = metaCache.get(f.k);
   const others = f.votes.filter((id) => id !== state.me).map(memberName).filter(Boolean);
   $("#match-progress").textContent = inDemo() && !match.started ? t("demo.hello") : t("match.left", { n: match.queue.length + 1 });
   const html = `
     <div class="poster"${m?.p ? ` style="--p:url('${esc(m.p.replace(/['"()\\]/g, (c) => "%" + c.charCodeAt(0).toString(16)))}')"` : ""}>${cardPosterHtml(f)}</div>
     <div class="match-info">
-      <h3>${esc(f.n)} ${f.y ? `<small class="muted">${f.y}</small>` : ""}</h3>
+      <h3>${esc(titleOf(f))} ${f.y ? `<small class="muted">${f.y}</small>` : ""}</h3>
       <p class="muted small">${[m?.r && fmtRuntime(m.r), m?.rt && `★ ${m.rt.toFixed(1)}`, (m?.g || []).slice(0, 3).map(genreName).join(", "), m?.d?.[0]].filter(Boolean).map(esc).join(" · ")}</p>
-      ${f.who.length ? `<p class="small">${esc(t("film.wantIt"))}: ${esc(listFmt(f.who.map(memberName).filter(Boolean)))} ${n > 1 ? `(${f.who.length}/${n})` : ""}</p>` : ""}
+      ${f.who.length && listers() > 1 ? `<p class="small">${esc(t("film.wantIt"))}: ${esc(listFmt(f.who.map(memberName).filter(Boolean)))} (${f.who.length}/${listers()})</p>` : ""}
       ${others.length ? `<p class="small yes-already">${ic("heart")} ${esc(t("match.alreadyYes"))}: ${esc(listFmt(others))}</p>` : ""}
       ${providersHtml(f.k, 6)}
       ${seenHtml(f)}
@@ -1746,13 +1871,12 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "ArrowLeft") matchAnswer("no");
   if (e.key === "ArrowDown") matchAnswer("veto");
 });
-(() => {
-  // deslizar con el dedo o el ratón
-  const card = $("#match-card");
+/** Deslizar una carta con el dedo o el ratón. */
+function swipeable(card, ready, answer) {
   let x0 = null;
   let y0 = null;
   card.addEventListener("pointerdown", (e) => {
-    if (!match.current) return;
+    if (!ready() || e.target.closest("button")) return;
     x0 = e.clientX; y0 = e.clientY;
     card.setPointerCapture(e.pointerId);
     card.classList.add("dragging");
@@ -1772,13 +1896,20 @@ document.addEventListener("keydown", (e) => {
     card.classList.remove("dragging");
     card.dataset.hint = "";
     card.style.removeProperty("--p");
-    if (dx > 100) matchAnswer("yes");
-    else if (dx < -100) matchAnswer("no");
+    if (dx > 90) answer("yes");
+    else if (dx < -90) answer("no");
     else card.style.transform = "";
   };
   card.addEventListener("pointerup", end);
-  card.addEventListener("pointercancel", end);
-})();
+  card.addEventListener("pointercancel", () => { x0 = null; card.classList.remove("dragging"); card.dataset.hint = ""; card.style.transform = ""; });
+}
+swipeable($("#match-card"), () => match.current, matchAnswer);
+swipeable($("#intro-card"), () => introDeck().length && !introBusy, introAnswer);
+document.addEventListener("keydown", (e) => {
+  if ($("#home").classList.contains("hidden") || $("dialog[open]")) return;
+  if (e.key === "ArrowRight") introAnswer("yes");
+  if (e.key === "ArrowLeft") introAnswer("no");
+});
 
 // ---------- selector de plataformas y país ----------
 function syncPlatformControls() {
@@ -1839,15 +1970,6 @@ document.addEventListener("click", (e) => {
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && state.room) { lastActivity = Date.now(); clearTimeout(pollTimer); poll(); }
 });
-
-// portada: va pasando por las películas que coinciden
-if (!reduceMotion) setInterval(() => {
-  if ($("#home").classList.contains("hidden") || document.hidden) return;
-  const lis = [...$("#venn-both").children];
-  const i = lis.findIndex((x) => x.classList.contains("on"));
-  lis[i].classList.remove("on");
-  lis[(i + 1) % lis.length].classList.add("on");
-}, 2200);
 
 placeFilters();
 applyI18n();

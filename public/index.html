@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>WatchMatch · ¿Qué vemos esta noche?</title>
-  <meta name="description" content="Juntad vuestras watchlists de Letterboxd, ved qué películas tenéis en común y haced match en segundos. / Combine your group's Letterboxd watchlists and find a film you all want to watch.">
+  <meta name="description" content="Desliza películas, manda el enlace y encuentra una que os apetezca a todos. Gratis y sin registro. / Swipe films, share the link and find one everybody wants.">
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
   <meta property="og:title" content="WatchMatch · ¿Qué vemos esta noche?">
-  <meta property="og:description" content="Juntad vuestras watchlists de Letterboxd, deslizad y haced match con una peli que os apetezca a todos.">
+  <meta property="og:description" content="Desliza, manda el enlace y encuentra una peli que os apetezca a todos. Gratis y sin registro.">
   <meta property="og:image" content="https://watchmatch.raulromangarces.workers.dev/og.jpg">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
@@ -35,26 +35,66 @@
 
   <!-- Portada -->
   <main id="home" class="home hidden">
-    <section class="hero">
+    <div class="home-text">
       <h1 data-i18n="home.title"></h1>
       <p class="lead" data-i18n="home.lead"></p>
-      <form id="create-form" class="stack">
-        <input id="create-user" data-i18n-ph="home.userPh" data-i18n-label="home.userPh" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go">
-        <input id="create-name" data-i18n-ph="home.namePh" data-i18n-label="home.namePh" maxlength="60">
-        <button class="btn primary big" data-i18n="home.create"></button>
-      </form>
-      <a class="btn ghost big try" id="try-demo" href="/demo" data-i18n="home.demo"></a>
-      <p class="muted small" data-i18n="home.noAccount"></p>
+    </div>
+    <div class="intro">
+      <div class="intro-stage">
+        <div id="intro-next2" class="intro-behind two" aria-hidden="true"></div>
+        <div id="intro-next1" class="intro-behind one" aria-hidden="true"></div>
+        <div id="intro-card" class="match-card intro-card"></div>
+      </div>
+      <p id="intro-info" class="intro-info" aria-live="polite"></p>
+      <div class="intro-actions">
+        <button class="disc-btn no" id="intro-no" data-i18n-label="match.lblNo"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button>
+        <button class="disc-btn yes" id="intro-yes" data-i18n-label="match.lblYes"><svg class="ic" aria-hidden="true"><use href="#i-heart"/></svg></button>
+      </div>
+    </div>
+    <div class="home-foot">
+      <div id="intro-goal" class="intro-goal" role="status"></div>
+      <button id="intro-go" class="btn primary big hidden" data-i18n="home.go"></button>
+      <div class="home-links">
+        <button class="linkbtn" id="open-lb" data-i18n="home.haveLb"></button>
+        <a class="linkbtn" href="/demo" data-i18n="home.demo"></a>
+      </div>
       <div id="recent" class="recent"></div>
-    </section>
-    <div class="venn" aria-hidden="true">
-      <div class="disc a"><div class="lens"></div>
-        <ul><li class="vh" data-i18n="home.vennYou"></li><li>Mulholland Drive</li><li>Amélie</li><li>Whiplash</li><li>Ran</li></ul></div>
-      <div class="disc b">
-        <ul><li class="vh" data-i18n="home.vennThem"></li><li>Portrait of a Lady on Fire</li><li>Zodiac</li><li>Aftersun</li><li>Dune</li></ul></div>
-      <ul class="both" id="venn-both"><li>Heat</li><li class="on">Alien</li><li>Her</li></ul>
     </div>
   </main>
+
+  <!-- Crear sala: solo el nombre -->
+  <dialog id="start-dialog" class="sheet ticket-sheet">
+    <div class="sheet-grip" aria-hidden="true"></div>
+    <button class="close" data-close data-i18n-label="ui.close"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button>
+    <h2 data-i18n="start.title"></h2>
+    <form id="start-form" class="stack">
+      <input id="start-name" data-i18n-ph="start.namePh" data-i18n-label="start.namePh" autocomplete="given-name" maxlength="30" enterkeyhint="go">
+      <button class="btn primary big" data-i18n="home.create"></button>
+    </form>
+  </dialog>
+
+  <!-- Crear sala con Letterboxd -->
+  <dialog id="lb-dialog" class="sheet ticket-sheet">
+    <div class="sheet-grip" aria-hidden="true"></div>
+    <button class="close" data-close data-i18n-label="ui.close"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button>
+    <h2 data-i18n="lb.title"></h2>
+    <p class="muted" data-i18n="lb.help"></p>
+    <form id="create-form" class="stack">
+      <input id="create-user" data-i18n-ph="welcome.userPh" data-i18n-label="welcome.userPh" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go">
+      <button class="btn primary big" data-i18n="home.create"></button>
+    </form>
+  </dialog>
+
+  <!-- Sala recién creada: mandar el enlace -->
+  <dialog id="invite-dialog" class="sheet ticket-sheet">
+    <div class="sheet-grip" aria-hidden="true"></div>
+    <h2 data-i18n="invite.title"></h2>
+    <p class="muted" data-i18n="invite.help"></p>
+    <div class="stack">
+      <button class="btn primary big" id="invite-send"><svg class="ic" aria-hidden="true"><use href="#i-share"/></svg> <span data-i18n="invite.send"></span></button>
+      <button class="btn ghost" id="invite-later" data-i18n="invite.later"></button>
+    </div>
+  </dialog>
 
   <!-- Sala -->
   <main id="room" class="room hidden">
@@ -114,19 +154,19 @@
   </main>
 
   <!-- Bienvenida al abrir un enlace -->
-  <dialog id="welcome-dialog" class="sheet">
+  <dialog id="welcome-dialog" class="sheet ticket-sheet">
     <div class="sheet-grip" aria-hidden="true"></div>
     <p class="kicker" data-i18n="welcome.kicker"></p>
     <h2 id="welcome-title"></h2>
     <p id="welcome-who" class="muted"></p>
     <div id="welcome-quick"></div>
     <form id="welcome-form" class="stack">
-      <input id="welcome-user" data-i18n-ph="welcome.userPh" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go">
+      <input id="welcome-user" spellcheck="false" autocorrect="off" enterkeyhint="go">
       <button class="btn primary big" id="welcome-go" data-i18n="welcome.join"></button>
     </form>
     <div id="welcome-pick"></div>
     <div class="row center-row">
-      <button id="welcome-zip" class="btn ghost small" data-i18n="welcome.noUser"></button>
+      <button id="welcome-mode" class="btn ghost small"></button>
       <button id="welcome-skip" class="btn ghost small" data-i18n="welcome.skip"></button>
     </div>
   </dialog>
@@ -235,11 +275,13 @@
     <div class="match-stage"><div id="match-card" class="match-card"></div></div>
     <div class="match-actions">
       <button class="round no" id="match-no" data-i18n-title="match.no"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg><span data-i18n="match.lblNo"></span></button>
-      <button class="round veto" id="match-veto" data-i18n-title="match.veto"><svg class="ic" aria-hidden="true"><use href="#i-ban"/></svg><span data-i18n="match.lblVeto"></span></button>
       <button class="round yes" id="match-yes" data-i18n-title="match.yes"><svg class="ic" aria-hidden="true"><use href="#i-heart"/></svg><span data-i18n="match.lblYes"></span></button>
     </div>
     <p class="muted small center"><span data-i18n="match.help"></span> <span class="keys" data-i18n="match.keys"></span></p>
-    <button class="linkbtn" id="match-list" data-i18n="match.seeList"></button>
+    <div class="home-links">
+      <button class="linkbtn" id="match-veto" data-i18n="match.vetoLink"></button>
+      <button class="linkbtn" id="match-list" data-i18n="match.seeList"></button>
+    </div>
   </dialog>
 
   <!-- Plataformas -->

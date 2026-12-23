@@ -179,6 +179,14 @@ export class Store {
       ]);
   }
 
+  async addVotes(roomId, memberId, keys) {
+    const now = Date.now();
+    await this.db.batch([
+      ...keys.map((k) => this.db.prepare("INSERT OR IGNORE INTO marks (room_id, k, member_id, kind, at) VALUES (?, ?, ?, 'vote', ?)").bind(roomId, k, memberId, now)),
+      this.touch(roomId),
+    ]);
+  }
+
   async toggleExtra(roomId, film, maxExtras = 60) {
     const has = await this.db.prepare("SELECT 1 AS x FROM extras WHERE room_id = ? AND k = ?").bind(roomId, film.k).first();
     if (has) {
